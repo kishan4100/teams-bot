@@ -110,7 +110,9 @@ async function useThisChat(ctx) {
   // Kept in memory for callers that run outside any group (older single-chat paths, tests).
   target = { conversationId: conv.id, conversationType: conv.conversationType || null, setAt: new Date().toISOString() };
   lastApi = ctx.api;
-  return groups.add(ctx.activity);
+  const res = await groups.add(ctx.activity);
+  await groups.refreshNames(res.group.id); // its real name in Teams, if we may read it
+  return { ...res, group: (await groups.get(res.group.id)) || res.group };
 }
 
 function getTargetInfo() {

@@ -272,12 +272,14 @@ async function useThisChatCmd(context) {
   await context.send(
     (created ? `✅ Got it. This chat is attached as **${group.name}**. ` : `✅ This chat is already attached as **${group.name}**. `) +
       "Polls, results and the menu for it are posted **here**, and it has its own schedule, menu and alerts." +
-      (created && n > 1 ? ` I now serve ${n} groups: in a 1:1 chat, end a request with \`in ${group.name}\`. Rename it with \`name this group <new name>\`.` : " HR can run the other commands from a 1:1 chat with me.")
+      (created && n > 1 ? ` I now serve ${n} groups: in a 1:1 chat, end a request with \`in ${group.name}\`. Rename it with \`name this group <new name>\`.` : " HR can run the other commands from a 1:1 chat with me.") +
+      (created && !group.nameFrom ? " I couldn't read this chat's name, so I gave it that one: change it with `name this group <name>`." : "")
   );
 }
 
 // `groups`: every attached group.
 async function groupsCmd(context) {
+  await groups.refreshNames(); // a chat may have been renamed in Teams
   const all = await groups.list();
   if (!all.length) return context.send("No group is attached yet. Open a group chat, mention me and send `use this chat`.");
   await context.send(["**Attached groups:**", ...all.map((g) => `- **${g.name}**`), "", "In a 1:1 chat, end a request with `in <group name>`. If you don't, I'll ask."].join("\n"));

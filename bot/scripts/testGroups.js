@@ -199,5 +199,28 @@ const mk = (convId, type, from, text, value) => ({ activity: { text, value, from
   // one group left: everything goes to it without questions
   await groups.remove(B.id);
   assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "close poll"))).group.id, A.id);
+
+  // --- names come from Teams ---
+  groups._reset();
+  const topics = { convN: "Design & Ops 🎨", convM: "Design & Ops 🎨", convU: null }; let calls = 0;
+  groups.setNameSource(async (cid) => { calls++; if (!(cid in topics)) throw new Error("403"); return topics[cid]; });
+  const attach = async (cid) => { const c = mk(cid, "groupChat", "hr1", "use this chat"); const said = []; c.send = async (m) => said.push(m); await cmds.handleCommand(c, "use this chat"); return { g: await groups.byConversation(cid), said: said.join() }; };
+  const N = await attach("convN"); assert.strictEqual(N.g.name, "Design & Ops 🎨"); assert.ok(N.said.includes("Design & Ops") && !/couldn't read/.test(N.said));
+  assert.strictEqual((await attach("convM")).g.name, "Design & Ops 🎨 2"); // same name twice: still tell them apart
+  const U = await attach("convU"); assert.ok(/^Group \d+$/.test(U.g.name) && /name this group/.test(U.said)); // the chat has no name in Teams
+  const F = await attach("convF"); assert.ok(/^Group \d+$/.test(F.g.name) && /couldn't read/.test(F.said)); // no permission: still attached
+  assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "start weekly poll in design & ops"))).group.id, N.g.id); // usable without the emoji
+  // renamed in Teams: followed. Named by HR: kept.
+  topics.convN = "Design in Pune"; topics.convM = "Something else"; await groups.rename((await groups.byConversation("convM")).id, "HR's name");
+  await groups.refreshNames();
+  assert.strictEqual((await groups.get(N.g.id)).name, "Design in Pune"); assert.strictEqual((await groups.byConversation("convM")).name, "HR's name");
+  res = await r(mk("dm-hr", "personal", "hr1", "close poll in Design in Pune")); assert.strictEqual(res.group.id, N.g.id); assert.strictEqual(res.text, "close poll");
+  // a group saved before this feature as "Group N" gets its real name; saved, so it survives a restart
+  await require("../../poll/store").col("groups", { global: true }).update(U.g.id, (g) => { const { nameFrom, ...old } = g; return { ...old, name: "Group 1" }; });
+  topics.convU = "Old Chat"; groups._reset(); await groups.refreshNames(); groups._reset();
+  assert.strictEqual((await groups.get(U.g.id)).name, "Old Chat"); assert.strictEqual((await groups.get(U.g.id)).nameFrom, "teams");
+  // the real Graph request
+  let asked; assert.strictEqual(await groups.graphNames({ graph: { http: { get: async (u) => { asked = u; return { data: { topic: "T" } }; } } } })("19:a@thread.v2"), "T");
+  assert.strictEqual(asked, "/chats/19%3Aa%40thread.v2?$select=topic");
   console.log("groups tests passed");
 })().then(() => require("../../poll/store").close()).catch((e) => { console.error(e); process.exit(1); });
