@@ -2,7 +2,8 @@
 // Stored through poll/store.js (JSON file, or MongoDB when MONGODB_URI is set), kept in memory after the first read.
 // Each group has its own data (see poll/scope.js), so polls, menu, schedule, alerts and Secret Santa are separate.
 //
-// A group: { id, name, conversationId, conversationType, dir, setAt, removed? }
+// A group: { id, name, nameFrom?, conversationId, conversationType, dir, setAt, removed? }
+//   nameFrom "hr" = named by HR, never changed automatically; "teams" = the chat's name in Teams, kept up to date.
 //   dir "" = the base data (the first group, so data saved before multi-group keeps working);
 //   later groups get "groups/<id>" (a separate folder in file mode; separate records in MongoDB).
 // Migration: if no group exists yet but the old single target (bot/data/target.json) does, that chat becomes the first group.
@@ -49,7 +50,7 @@ async function byName(name) {
 
 // A readable name that's unique among attached groups (names are how HR picks a group).
 function uniqueName(wanted, exceptId) {
-  const base = String(wanted || "").trim().replace(/\s+/g, " ").slice(0, 40) || `Group ${live().length + 1}`;
+  const base = String(wanted || "").trim().replace(/\s+/g, " ").slice(0, 80) || `Group ${live().length + 1}`;
   let name = base, n = 2;
   while (live().some((g) => g.id !== exceptId && looseKey(g.name) === looseKey(name))) name = `${base} ${n++}`;
   return name;
@@ -76,7 +77,8 @@ async function add(activity) {
   const first = !cache.some((g) => g.dir === ""); // the first group ever keeps using the base data
   const group = {
     id,
-    name: uniqueName(nameFromActivity(activity)),
+    name: uniqueName(nameFromActivity(activity)), // "Group 1" if Teams sent no name (it doesn't for group chats): see refreshNames
+    ...(nameFromActivity(activity) ? { nameFrom: "teams" } : {}),
     conversationId: conv.id,
     conversationType: conv.conversationType || null,
     dir: first ? "" : `groups/${id}`,
@@ -92,8 +94,45 @@ async function rename(id, name) {
   const g = live().find((x) => x.id === id);
   if (!g) throw new Error("That group isn't attached any more.");
   g.name = uniqueName(name, id);
+  g.nameFrom = "hr";
   await col().put(id, g);
   return { ...g };
+}
+
+// ---------- The chat's own name in Teams ----------
+// Teams doesn't put a group chat's name in the messages it sends, so it's read from Microsoft Graph. That needs the application
+// permission Chat.ReadBasic.WhereInstalled on the bot's Entra app (admin consent), and most likely webApplicationInfo.id in the Teams
+// manifest so Graph can match the installed app (see MERGE-NOTES 21). Without them groups keep "Group 1", "Group 2" ...
+let fetchName = null; // async (conversationId) → name, or null if the chat has none
+let warned = false;
+const setNameSource = (fn) => { fetchName = fn; warned = false; };
+
+// For index.js: reads names with the Teams app's own Graph client.
+const graphNames = (app) => async (conversationId) => {
+  const { data } = await app.graph.http.get(`/chats/${encodeURIComponent(conversationId)}?$select=topic`, { timeout: 5000 });
+  return (data && data.topic) || null;
+};
+
+// Names HR didn't choose. Groups saved before nameFrom existed: only the bot's own "Group N" names.
+const isAuto = (g) => (g.nameFrom ? g.nameFrom !== "hr" : /^Group \d+$/.test(g.name));
+
+/** Bring automatic names in line with Teams (all groups, or one). Never throws: a name is not worth failing a request for. */
+async function refreshNames(onlyId) {
+  await load();
+  if (!fetchName) return;
+  await Promise.all(live().filter((g) => (!onlyId || g.id === onlyId) && g.conversationType === "groupChat" && isAuto(g)).map(async (g) => {
+    try {
+      const topic = String((await fetchName(g.conversationId)) || "").trim();
+      if (!topic || !isAuto(g) || g.removed) return; // unnamed chat, or HR renamed / detached it meanwhile
+      const name = uniqueName(topic, g.id);
+      if (name === g.name && g.nameFrom === "teams") return;
+      g.name = name; g.nameFrom = "teams";
+      await col().put(g.id, g);
+    } catch (e) {
+      if (!warned) console.warn(`[groups] couldn't read a chat's name from Teams (see MERGE-NOTES section 21): ${e.message}`);
+      warned = true;
+    }
+  }));
 }
 
 /** Detach: the bot stops posting there. The data stays and comes back if the chat is attached again. */
@@ -106,4 +145,4 @@ async function remove(id) {
   return { ...g };
 }
 
-module.exports = { list, get, byConversation, byName, add, rename, remove, nameFromActivity, _reset: () => { cache = null; } };
+module.exports = { list, get, byConversation, byName, add, rename, remove, nameFromActivity, setNameSource, graphNames, refreshNames, _reset: () => { cache = null; } };

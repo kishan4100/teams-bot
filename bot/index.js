@@ -29,6 +29,13 @@ const { startScheduler } = require("../poll/scheduler");
   await app.start();
   console.log(`\nBot started, app listening to`, process.env.PORT || process.env.port || 3978);
 
+  // Groups are called what they're called in Teams: read at startup and once an hour (and when a chat is attached or `groups` is used).
+  if (process.env.CLIENT_ID) {
+    groups.setNameSource(groups.graphNames(app));
+    groups.refreshNames();
+    setInterval(() => groups.refreshNames(), 60 * 60 * 1000).unref();
+  }
+
   // Person B's scheduler runs inside the bot process and calls these bot functions.
   // Normal mode checks every 30 s; POLL_DEMO=1 (+ POLL_DEMO_STEP_SECONDS) runs post → remind → close quickly.
   // Set POLL_SCHEDULER=off to disable it (e.g. while testing manual commands only).

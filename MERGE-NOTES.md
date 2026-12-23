@@ -181,3 +181,9 @@ Replaces the sticky group from section 16. In a 1:1 chat nothing is remembered b
 ## 20. Health check, 2026-12-23
 
 `GET /api/health` returns `200 {"status":"ok"}` while the bot is running (`bot/health.js`). No login. The bot starts listening only after the database is connected.
+
+## 21. Groups use their Teams name, 2026-12-23
+
+Teams doesn't send a group chat's name with its messages, so new groups were called "Group 1", "Group 2". `groups.refreshNames()` now reads the name from Microsoft Graph (`GET /chats/{id}`, `topic`): when a chat is attached, at startup, hourly, and when HR sends `groups`. Existing "Group N" names are replaced too. A name HR sets in the bot is never overwritten. Two chats with the same name become "X" and "X 2".
+
+**Needs** the application permission `Chat.ReadBasic.WhereInstalled` (Microsoft Graph) on the bot's Entra app, with admin consent (granted 2026-12-23). That alone is not enough: tried on the real chats the same day, Graph answered 403 "no apps with Azure AD App ID … were found installed in the chat", although the bot is in both. Most likely the installed app isn't linked to the Entra app because `appPackage/manifest.json` has no `webApplicationInfo.id` (= the bot's client id); that needs a new package version and admin approval, and is not confirmed yet. Until it works, or if the chat has no name in Teams, "Group N" stays and `name this group <name>` works as before.
