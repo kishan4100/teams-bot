@@ -74,15 +74,21 @@ const app = new App({
 });
 
 // Runs one message for the group the router chose (see groupRouter.js). Everything inside uses that group's data.
-async function dispatch(context, text, asText) {
+// choices: set when several groups are possible and none was named (see groupChoice.js).
+async function dispatch(context, text, asText, choices) {
   const activity = context.activity;
+  // Buttons that act on one group's data carry that group; without it (a card from before a second group was added) don't guess.
+  if (!asText && choices && activity.value && /^(vote|menu_\w+|santa_\w+|cpoll_remind|cpoll_close|agent_delete_alert)$/.test(activity.value.action || "")) {
+    await context.send("I can't tell which group that card is for. Please ask me again.");
+    return;
+  }
   // Card button clicks arrive as messages with no text and a `value` payload.
   if (!asText && activity.value && activity.value.action === "vote") {
     await handleVote(context);
     return;
   }
   if (!asText && activity.value && /^cpoll_/.test(activity.value.action || "")) {
-    await handleCustomPollAction(context);
+    await handleCustomPollAction(context, choices);
     return;
   }
   if (!asText && activity.value && /^santa_/.test(activity.value.action || "")) {
@@ -90,7 +96,7 @@ async function dispatch(context, text, asText) {
     return;
   }
   if (!asText && activity.value && /^agent_/.test(activity.value.action || "")) {
-    await require("./agent").handleAction(context);
+    await require("./agent").handleAction(context, choices);
     return;
   }
   if (!asText && activity.value && /^menu_/.test(activity.value.action || "")) {
@@ -99,22 +105,21 @@ async function dispatch(context, text, asText) {
   }
 
   // Meal poll commands (start weekly poll, start friday poll, close poll, help).
-  if (await handleCommand(context, text)) return;
+  if (await handleCommand(context, text, choices)) return;
 
   // Anything else: plain-English question or HR request via Kompass AI (falls back to "type help").
-  await aiChat(context, text);
+  await aiChat(context, text, choices);
 }
 
 app.on("message", async (context) => {
   await actions.noteActivity(context);
-  // Which attached group is this about? (a group chat, a card's group, or the group HR picked in a 1:1 chat)
+  // Which attached group is this about? (a group chat, a card's group, or the group named in a 1:1 chat)
   const r = await groupRouter.route(context);
   if (r.reply) {
     await context.send(r.reply);
     return;
   }
-  if (r.note) await context.send(r.note);
-  await scope.run(r.group, () => dispatch(context, r.text, r.asText));
+  await scope.run(r.group, () => dispatch(context, r.text, r.asText, r.choices));
 });
 
 actions.init(app);

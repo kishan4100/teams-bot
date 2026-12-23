@@ -1,6 +1,6 @@
 // Cards for custom (any-topic) polls. HR-facing only; everyone else sees the normal poll card.
 //   buildNewPollForm(draft, error) → the "New poll" form (question, options, multi, anonymous, close time)
-//   buildPollPreview(draft)        → how the poll will look + Post / Edit / Cancel
+//   buildPollPreview(draft, groupItems) → how the poll will look + which group (dropdown, if several) + Post / Edit / Cancel
 //   buildPostedCard(poll, note)    → HR's confirmation in the 1:1 chat, with Remind now / Close now while open
 //   buildPollChooser(polls, verb)  → "which poll?" buttons when several polls are open (verb: "close" | "remind")
 // All button data carries what the next step needs (the draft or the pollId), so nothing is kept in memory.
@@ -40,7 +40,7 @@ function buildNewPollForm(draft = {}, error = null) {
 }
 
 // draft: { draftId, question, options[], multi, anonymous, closeDate, closeTime, closesAt }
-function buildPollPreview(draft) {
+function buildPollPreview(draft, groupItems = []) {
   const fake = {
     pollId: "preview", type: "custom", question: draft.question,
     options: draft.options.map((label, i) => ({ id: `o${i + 1}`, label })),
@@ -55,11 +55,12 @@ function buildPollPreview(draft) {
       { type: "TextBlock", text: "👀 Preview: not posted yet", weight: "Bolder", size: "Medium" },
       { type: "TextBlock", text: info.join(" "), isSubtle: true, wrap: true, spacing: "None" },
       { type: "Container", style: "emphasis", items: pollCard.body.filter((b) => b.type !== "Input.ChoiceSet") },
+      ...groupItems,
     ],
     [
       { type: "Action.Submit", title: "✅ Post to the group", data: { action: "cpoll_post", draft } },
-      { type: "Action.Submit", title: "Edit", data: { action: "cpoll_edit", draft } },
-      { type: "Action.Submit", title: "Cancel", data: { action: "cpoll_cancel" } },
+      { type: "Action.Submit", title: "Edit", associatedInputs: "none", data: { action: "cpoll_edit", draft } },
+      { type: "Action.Submit", title: "Cancel", associatedInputs: "none", data: { action: "cpoll_cancel" } },
     ]
   );
 }

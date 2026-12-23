@@ -13,10 +13,22 @@ const actions = require("./teamsActions");
 const polls = require("../poll/poll");
 const scope = require("../poll/scope");
 const groups = require("./groups");
+const choice = require("./groupChoice"); // several groups: which one is a request about?
+const { openPoll, santaJoining, santaAny } = choice.relevant;
 const cmds = () => require("./commands").internals; // lazy: commands.js requires this file
+
+// The Monday of the week a date is in (default: today).
+function mondayOf(date) {
+  const { nowInOffice, addDays, dayOfWeek } = require("./dates");
+  const day = date || nowInOffice().date;
+  return addDays(day, -((dayOfWeek(day) + 6) % 7));
+}
 
 // ---------- Tool registry ----------
 // who: "hr" | "everyone". confirm: summary(args) → text for a Yes/Cancel card (use for anything public or hard to undo).
+// group: how it behaves when several groups are possible: "none" | "all" | "one" (default), see groupChoice.js. The model gets an
+// optional `group` arg for "all" / "one" tools then (buildCatalog). test(args) → is it relevant in the current group? none: reply if nowhere.
+// pickFirst: the confirm text depends on the group, so ask for the group before showing it. ownPicker: run() shows the group dropdown itself.
 // args: name → { type: string|number|boolean|date|time|datetime|list, required, description, values? }
 const TOOLS = [
   {
@@ -30,7 +42,8 @@ const TOOLS = [
       anonymous: { type: "boolean", required: false, description: "Hide who voted what" },
       closes_at: { type: "datetime", required: false, description: "When the poll closes (YYYY-MM-DDTHH:mm:ss)" },
     },
-    run: async (context, a) => {
+    ownPicker: true,
+    run: async (context, a, choices) => {
       const { parseDraft } = require("./commands");
       const { buildNewPollForm, buildPollPreview } = require("./cards/customPollCards");
       const [closeDate, closeTime] = a.closes_at ? a.closes_at.split("T") : ["", ""];
@@ -38,7 +51,7 @@ const TOOLS = [
         q: a.question, opts: (a.options || []).join("\n"), multi: String(!!a.multi), anonymous: String(!!a.anonymous),
         closeDate, closeTime: closeTime ? closeTime.slice(0, 5) : "",
       });
-      await context.send(actions.cardMessage(error ? buildNewPollForm(draft, error) : buildPollPreview(draft)));
+      await context.send(actions.cardMessage(error ? buildNewPollForm(draft, error) : buildPollPreview(draft, await choice.cardItems(context, choices, { label: "Post to" }))));
     },
   },
   {
@@ -46,6 +59,8 @@ const TOOLS = [
     who: "hr",
     description: "Close an open poll and post its results in the group. If several polls are open and none is named, the user is asked to pick.",
     args: { which: { type: "string", required: false, description: "'weekly' or 'friday' to pick a meal poll; leave out otherwise", values: ["weekly", "friday"] } },
+    test: (a) => () => openPoll(a.which),
+    none: "There's no open poll like that.",
     confirm: (a) => `Close the ${a.which ? a.which + " " : ""}poll and post the results to the group?`,
     run: (context, a) => cmds().closePollCmd(context, a.which),
   },
@@ -65,6 +80,8 @@ const TOOLS = [
       which: { type: "string", required: false, description: "'weekly' or 'friday' to pick a meal poll; leave out otherwise", values: ["weekly", "friday"] },
       delivery: { type: "string", required: false, description: "Where to send it: 'group' (in the group chat) or 'dm' (privately to each person). Leave out unless the user says", values: ["group", "dm"] },
     },
+    test: (a) => () => openPoll(a.which),
+    none: "There's no open poll like that.",
     confirm: (a) => `${a.delivery === "dm" ? "Privately message" : "Post a reminder for"} the people who haven't voted${a.which ? " in the " + a.which + " poll" : ""}${a.delivery === "dm" ? "" : " in the group"}?`,
     run: (context, a) => cmds().remindCmd(context, a.which, a.delivery),
   },
@@ -87,6 +104,7 @@ const TOOLS = [
   {
     name: "show_schedule",
     who: "hr",
+    group: "all",
     description: "Show when the meal polls are posted, reminded and closed.",
     args: {},
     run: (context) => cmds().showScheduleCmd(context),
@@ -107,6 +125,7 @@ const TOOLS = [
   {
     name: "feedback_summary",
     who: "hr",
+    group: "none", // feedback is shared by all groups
     description: "Summarise the main themes of the last 7 days of anonymous meal feedback.",
     args: {},
     run: (context) => cmds().feedbackSummaryCmd(context),
@@ -114,6 +133,7 @@ const TOOLS = [
   {
     name: "send_feedback",
     who: "everyone",
+    group: "none",
     description: "Save anonymous feedback about the meals.",
     args: { text: { type: "string", required: true, description: "The feedback comment" } },
     run: (context, a) => cmds().feedbackCmd(context, [null, a.text]),
@@ -156,6 +176,8 @@ const TOOLS = [
   {
     name: "list_announcements",
     who: "hr",
+    group: "all",
+    test: () => async () => (await require("../poll/announce").list()).length > 0,
     description: "Show all scheduled alerts and reminders (repeating and one-day) as a card where each one can be deleted.",
     args: {},
     run: async (context) => context.send(actions.cardMessage(alertsCard(await require("../poll/announce").list()))),
@@ -163,6 +185,9 @@ const TOOLS = [
   {
     name: "cancel_announcement",
     who: "hr",
+    pickFirst: true, // the number means something else in each group
+    test: (a) => async () => !!(await require("../poll/announce").list())[a.number - 1],
+    none: "I can't find an announcement with that number. Ask me to list them.",
     description: "Stop a repeating announcement. The number is its position in the list of announcements.",
     args: { number: { type: "number", required: true, description: "Its number in the list (1 = first)" } },
     confirm: async (a) => {
@@ -182,14 +207,12 @@ const TOOLS = [
   {
     name: "show_menu",
     who: "everyone",
+    group: "all",
+    test: (a) => async () => !!(await polls.getMenu(mondayOf(a.date))),
     description: "Show the lunch/breakfast menu for a given day, or for this week if no day is given.",
     args: { date: { type: "date", required: false, description: "The day to show (YYYY-MM-DD)" } },
     run: async (context, a) => {
-      const { date: today } = require("./dates").nowInOffice();
-      const { addDays, dayOfWeek } = require("./dates");
-      const day = a.date || today;
-      const monday = addDays(day, -((dayOfWeek(day) + 6) % 7));
-      const menu = await polls.getMenu(monday);
+      const menu = await polls.getMenu(mondayOf(a.date));
       if (!menu) return context.send("There's no menu saved for that week yet.");
       const rows = menu.days.filter((d) => !a.date || d.date === a.date).map((d) => `**${d.day}${d.date ? " " + d.date : ""}**\n- Breakfast: ${d.breakfast.join(", ") || "-"}\n- Lunch: ${d.lunch.join(", ") || "-"}`);
       await context.send(rows.length ? rows.join("\n\n") : "No menu for that day.");
@@ -198,6 +221,7 @@ const TOOLS = [
   {
     name: "my_votes",
     who: "everyone",
+    group: "all",
     description: "Show what the user themselves voted in the meal polls this week and next.",
     args: {},
     run: async (context) => {
@@ -208,6 +232,8 @@ const TOOLS = [
   {
     name: "open_polls",
     who: "everyone",
+    group: "all",
+    test: () => () => openPoll(),
     description: "List the polls that are open right now, with how many people have voted in each (counts only).",
     args: {},
     run: async (context) => {
@@ -232,6 +258,8 @@ const TOOLS = [
   {
     name: "draw_secret_santa",
     who: "hr",
+    test: () => santaJoining,
+    none: "There's no Secret Santa open for joining.",
     description: "Do the Secret Santa draw for the open event and privately tell each person who they got. Needs at least 3 people.",
     args: {},
     confirm: () => "Do the Secret Santa draw now? People can't join or leave after this.",
@@ -240,6 +268,8 @@ const TOOLS = [
   {
     name: "remind_secret_santa",
     who: "hr",
+    test: () => santaJoining,
+    none: "There's no Secret Santa open for joining.",
     description: "Remind the people in the group who haven't joined the open Secret Santa yet (@mentions them). Not for poll votes.",
     args: { delivery: { type: "string", required: false, description: "Where to send it: 'group' (in the group chat) or 'dm' (privately to each person). Leave out unless the user says", values: ["group", "dm"] }, },
     confirm: (a) => `${a.delivery === "dm" ? "Privately message" : "Post a reminder in the group for"} the people who haven't joined the Secret Santa?`,
@@ -248,6 +278,8 @@ const TOOLS = [
   {
     name: "my_santa",
     who: "everyone",
+    group: "all",
+    test: () => santaAny,
     description: "Tell the user who they are Secret Santa for (only works in a 1:1 chat).",
     args: {},
     run: (context) => require("./santa").mySanta(context),
@@ -255,44 +287,29 @@ const TOOLS = [
   {
     name: "secret_santa_status",
     who: "everyone",
+    group: "all",
+    test: () => santaAny,
     description: "Say whether a Secret Santa is open and how many people joined.",
     args: {},
     run: (context) => require("./santa").santaStatus(context),
   },
-  // ---- Several groups. These work on the list of groups itself, so they don't need a group to be chosen first (needsGroup: false). ----
+  // ---- The groups themselves ----
   {
     name: "list_groups",
     who: "hr",
-    needsGroup: false,
-    description: "List the groups (group chats or channels) the bot is attached to, and which one the user is working on in this 1:1 chat.",
+    group: "none",
+    description: "List the groups (group chats or channels) the bot is attached to.",
     args: {},
     run: (context) => cmds().groupsCmd(context),
   },
   {
-    name: "switch_group",
-    who: "hr",
-    needsGroup: false,
-    description: "Choose which group the user's next requests apply to, in this 1:1 chat. (Not needed when the request names the group.)",
-    args: { name: { type: "string", required: true, description: "The group's name, as list_groups shows it" } },
-    run: async (context, a) => {
-      const g = await groups.byName(a.name);
-      if (!g) return context.send(`I don't know a group called "${a.name}". Say \`groups\` to see them.`);
-      await groups.setActive(context.activity.from.id, g.id);
-      await context.send(`📍 Now working on **${g.name}**.`);
-    },
-  },
-  {
     name: "rename_group",
     who: "hr",
-    needsGroup: false,
-    description: "Rename a group. Without 'group' it renames the group the user is working on (or the chat they are in).",
-    args: {
-      new_name: { type: "string", required: true, description: "The new name" },
-      group: { type: "string", required: false, description: "The group's current name. Leave out for the one being worked on" },
-    },
+    description: "Rename a group.",
+    args: { new_name: { type: "string", required: true, description: "The new name" } },
     run: async (context, a) => {
-      const g = await groupFor(context, a.group);
-      if (!g) return context.send(a.group ? `I don't know a group called "${a.group}". Say \`groups\` to see them.` : "Which group? Say its name, or `use group <name>` first.");
+      const g = await thisGroup();
+      if (!g) return context.send("No group is attached yet.");
       const renamed = await groups.rename(g.id, a.new_name);
       await context.send(`✅ **${g.name}** is now called **${renamed.name}**.`);
     },
@@ -300,40 +317,30 @@ const TOOLS = [
   {
     name: "detach_group",
     who: "hr",
-    needsGroup: false,
     description: "Stop the bot posting in a group. Its polls and settings are kept and come back if the chat is attached again.",
-    args: { group: { type: "string", required: false, description: "The group's name. Leave out for the one being worked on" } },
-    confirm: (a) => `Detach ${a.group ? `**${a.group}**` : "this group"}? I'll stop posting there (its data is kept).`,
-    run: async (context, a) => {
-      const g = await groupFor(context, a.group);
-      if (!g) return context.send(a.group ? `I don't know a group called "${a.group}". Say \`groups\` to see them.` : "Which group? Say its name, or `use group <name>` first.");
+    args: {},
+    confirm: () => "Detach this group? I'll stop posting there (its data is kept).",
+    run: async (context) => {
+      const g = await thisGroup();
+      if (!g) return context.send("No group is attached yet.");
       await groups.remove(g.id);
       await context.send(`✅ **${g.name}** is detached: I won't post there any more. \`use this chat\` in that chat brings it back.`);
     },
   },
 ];
 
-// The group a tool call is about: the one named, else the chat's group / the one HR is working on, else the only one.
-async function groupFor(context, name) {
-  if (name) return groups.byName(name);
+// The group being worked in, else the only one attached.
+async function thisGroup() {
   const cur = scope.current();
   if (cur && cur.id) return cur;
-  const act = await groups.activeFor(context.activity.from.id);
-  if (act) return act;
   const all = await groups.list();
   return all.length === 1 ? all[0] : null;
 }
 
-// Tools that read or change a group's polls, menu, schedule or alerts need a group. With several groups attached and none chosen
-// (e.g. the model got a vague request), ask instead of guessing.
-const GROUP_QUESTION = "Which group is this for? End your request with `in <group name>` (say `groups` to see them), or `use group <name>` first.";
-async function needsGroupChoice(context, tool) {
-  return tool.needsGroup !== false && !scope.current() && (await groups.list()).length > 1;
-}
-
 // Card listing the scheduled alerts, each with a Delete button (handled in handleAction: agent_delete_alert).
 function alertsCard(all) {
-  const body = [{ type: "TextBlock", text: `🔔 Scheduled alerts (${all.length})`, weight: "Bolder", size: "Medium" }];
+  const g = scope.current(); // named, because with several groups there is one card per group
+  const body = [{ type: "TextBlock", text: `🔔 Scheduled alerts (${all.length})${all.length && g ? ` · ${g.name}` : ""}`, weight: "Bolder", size: "Medium" }];
   if (!all.length) body.push({ type: "TextBlock", text: "No alerts are scheduled. Ask me, e.g. \"every weekday at 6:30 pm remind everyone to switch off the AC\".", wrap: true, isSubtle: true });
   all.forEach((a, i) => {
     body.push({
@@ -366,7 +373,6 @@ const EXAMPLES = {
   my_santa: "my santa",
   secret_santa_status: "secret santa status",
   list_groups: "which groups are you in?",
-  switch_group: "switch to Team A",
   rename_group: "rename Group 2 to Team A",
   detach_group: "detach Team A (the bot stops posting there)",
   list_announcements: "list alerts (you can delete them from the card)",
@@ -392,15 +398,22 @@ const byName = (name) => TOOLS.find((t) => t.name === name);
 const allowed = (tool, isHr) => tool.who === "everyone" || isHr;
 
 // What the model sees for this user: no run/confirm/who, and HR-only tools only for HR.
-function buildCatalog(isHr) {
+// choices (several possible groups): tools about a group also take an optional `group`, for when the user names one mid-sentence.
+function buildCatalog(isHr, choices) {
+  const groupArg = choices && choices.length > 1 && {
+    group: { type: "string", required: false, description: `The group this is about, ONLY if the user named one. Otherwise leave it out and never ask for it: the bot asks by itself. (one of: ${choices.map((g) => g.name).join(", ")})` },
+  };
   return TOOLS.filter((t) => allowed(t, isHr)).map((t) => ({
     name: t.name,
     description: t.description,
-    args: Object.fromEntries(
-      Object.entries(t.args).map(([k, d]) => [
-        k, { type: d.type, required: !!d.required, description: d.values ? `${d.description} (one of: ${d.values.join(", ")})` : d.description },
-      ])
-    ),
+    args: {
+      ...Object.fromEntries(
+        Object.entries(t.args).map(([k, d]) => [
+          k, { type: d.type, required: !!d.required, description: d.values ? `${d.description} (one of: ${d.values.join(", ")})` : d.description },
+        ])
+      ),
+      ...(groupArg && t.group !== "none" ? groupArg : {}),
+    },
   }));
 }
 
@@ -485,47 +498,82 @@ async function recentActions(userId) {
 }
 
 // ---------- Running a tool (shared by the first message and the confirm button) ----------
-async function execute(context, tool, args) {
+// The args as logged: with the group's name when several are attached, so "same for Group 2" makes sense to the model.
+async function withGroup(args) {
+  const g = scope.current();
+  return g && (await groups.list()).length > 1 ? { ...args, group: g.name } : args;
+}
+async function execute(context, tool, args, choices = null) {
   const userId = context.activity.from.id;
+  const logged = await withGroup(args);
   try {
-    await tool.run(context, args);
-    await logAction(userId, tool.name, args, "done");
+    if (choices && tool.group === "all") await choice.runAll(context, choices, (ctx) => tool.run(ctx, args), tool.test && tool.test(args));
+    else await tool.run(context, args, choices);
+    await logAction(userId, tool.name, logged, "done");
   } catch (err) {
     context.log.error(`Agent tool ${tool.name} failed: ${err.stack || err.message}`);
-    await logAction(userId, tool.name, args, `failed: ${String(err.message).slice(0, 100)}`);
+    await logAction(userId, tool.name, logged, `failed: ${String(err.message).slice(0, 100)}`);
     await context.send(`Sorry, that didn't work: ${err.message}`);
   }
 }
 
-async function confirmCard(tool, args) {
+async function confirmCard(context, tool, args, choices) {
   const question = await tool.confirm(args); // may look something up, so it can be async
+  const groupItems = await choice.cardItems(context, choices, { test: tool.test && tool.test(args), fixed: tool.pickFirst });
   return {
     $schema: "http://adaptivecards.io/schemas/adaptive-card.json", type: "AdaptiveCard", version: "1.5",
-    body: [{ type: "TextBlock", text: `❓ ${question}`, wrap: true, weight: "Bolder" }],
+    body: [{ type: "TextBlock", text: `❓ ${question}`, wrap: true, weight: "Bolder" }, ...groupItems],
     actions: [
       { type: "Action.Submit", title: "✅ Yes", data: { action: "agent_confirm", tool: tool.name, args } },
-      { type: "Action.Submit", title: "Cancel", data: { action: "agent_cancel", tool: tool.name, args } },
+      { type: "Action.Submit", title: "Cancel", associatedInputs: "none", data: { action: "agent_cancel", tool: tool.name, args } },
     ],
   };
 }
 
+// The model picked a tool with valid args: confirm it or run it, in the right group.
+async function startTool(context, tool, args, choices, text) {
+  const userId = context.activity.from.id;
+  const go = async (left = null) => { // left: groups still to choose from (null = the group is known)
+    // Keep the request in the short conversation, with what the bot did, so follow-ups can refer to it.
+    remember(userId, { role: "user", text }, { role: "bot", text: `[${tool.confirm ? "asked HR to confirm" : "ran"} ${tool.name} ${JSON.stringify(shortArgs(await withGroup(args)))}]` });
+    if (tool.confirm) await context.send(actions.cardMessage(await confirmCard(context, tool, args, left)));
+    else await execute(context, tool, args, left);
+  };
+  const test = tool.test && tool.test(args);
+  if (!choices) {
+    // The user named a group where there's nothing to do: say so instead of asking to confirm it.
+    if (tool.none && scope.current() && (await groups.list()).length > 1 && !(await test())) return context.send(`${tool.none} (📍 ${scope.current().name})`);
+    return go();
+  }
+  if (tool.group === "none") return go();
+  if (tool.group === "all" || tool.ownPicker) return choices.length ? go(choices) : context.send(choice.NO_GROUP);
+  return choice.runOne(context, choices, {
+    test, none: tool.none, text, note: !tool.confirm, // the confirm card names the group itself
+    onPick: tool.confirm && !tool.pickFirst ? (options) => go(options) : null,
+  }, () => go());
+}
+
 // ---------- Entry points ----------
 // Returns true if it replied; false → caller falls back to the Chat flow.
-async function handleMessage(context, text) {
+async function handleMessage(context, text, choices = null) {
   if (!kompass.agentEnabled()) return false;
   const userId = context.activity.from.id;
   const isHr = await cmds().isHr(context);
-  const catalog = buildCatalog(isHr);
+  // Safety net: several groups and nobody said which. Never fall back to the first group's data.
+  if (!choices && !scope.current() && (await groups.list()).length > 1) choices = isHr ? await groups.list() : [];
+  const catalog = buildCatalog(isHr, choices);
   let reply;
   try {
-    const ctx = await cmds().chatContext(context);
-    const open = (await polls.getOpenPolls()).map((p) => ({ type: p.type, title: p.question || p.type, closesAt: p.closesAt || null }));
+    const ctx = await cmds().chatContext(context, choices);
+    const openHere = async (g) => (await polls.getOpenPolls()).map((p) => ({ ...(g ? { group: g.name } : {}), type: p.type, title: p.question || p.type, closesAt: p.closesAt || null }));
+    const open = choices ? [] : await openHere();
+    for (const g of choices || []) open.push(...(await scope.run(g, () => openHere(g))));
     reply = parseReply(await kompass.agent({
       message: text.slice(0, 1000),
       is_hr: String(isHr),
       today: ctx.today,
       tools: JSON.stringify(catalog),
-      context: JSON.stringify({ menu: ctx.menu, my_votes: ctx.my_votes, open_polls: open, recent_actions: await recentActions(userId), groups: (await groups.list()).map((g) => g.name), current_group: (scope.current() || {}).name || null }),
+      context: JSON.stringify({ menu: ctx.menu, my_votes: ctx.my_votes, open_polls: open, recent_actions: await recentActions(userId), groups: (isHr ? await groups.list() : choices || [scope.current()].filter(Boolean)).map((g) => g.name), current_group: (scope.current() || {}).name || null }),
       conversation: JSON.stringify(recall(userId)),
     }));
   } catch (err) {
@@ -563,15 +611,15 @@ async function handleMessage(context, text) {
       remember(userId, { role: "user", text }, { role: "bot", text: v.error });
       return true;
     }
-    if (await needsGroupChoice(context, tool)) {
-      await context.send(GROUP_QUESTION);
-      remember(userId, { role: "user", text }, { role: "bot", text: GROUP_QUESTION });
+    // The user named a group mid-sentence ("in Team A start the weekly poll"): the model passes its name on.
+    const named = choices && tool.group !== "none" && reply.args && reply.args.group;
+    if (named) {
+      const g = (await groups.byName(named)) || (await groups.byName(`group ${named}`));
+      if (!g || !choices.some((x) => x.id === g.id)) await context.send(`I don't know a group called "${String(named).slice(0, 60)}". ${isHr ? "Say `groups` to see them." : ""}`.trim());
+      else await scope.run(g, () => startTool(context, tool, v.args, null, text));
       return true;
     }
-    // The request is complete: keep it in the short conversation too, with what the bot did, so follow-ups can refer to it.
-    remember(userId, { role: "user", text }, { role: "bot", text: `[${tool.confirm ? "asked HR to confirm" : "ran"} ${tool.name} ${JSON.stringify(shortArgs(v.args))}]` });
-    if (tool.confirm) await context.send(actions.cardMessage(await confirmCard(tool, v.args)));
-    else await execute(context, tool, v.args);
+    await startTool(context, tool, v.args, choices, text);
     return true;
   }
   context.log.info(`[agent] no action for "${text.slice(0, 80)}" (reply type: ${reply.type})`);
@@ -582,7 +630,7 @@ const recentConfirms = new Set();
 
 // Buttons on confirmation cards: agent_confirm / agent_cancel. Permission and args are checked again here
 // because card payloads come from the client.
-async function handleAction(context) {
+async function handleAction(context, choices = null) {
   const v = context.activity.value;
   if (!(await cmds().isHr(context))) {
     await context.send("Sorry, only HR can do that.");
@@ -590,7 +638,7 @@ async function handleAction(context) {
   }
   if (v.action === "agent_cancel") {
     const t = byName(v.tool);
-    if (t) await logAction(context.activity.from.id, t.name, validateArgs(t, v.args).args || {}, "cancelled by user");
+    if (t) await logAction(context.activity.from.id, t.name, await withGroup(validateArgs(t, v.args).args || {}), "cancelled by user");
     await cmds().replaceCard(context, { type: "AdaptiveCard", version: "1.5", body: [{ type: "TextBlock", text: "❌ Cancelled. Nothing was done." }] });
     return;
   }
@@ -602,6 +650,10 @@ async function handleAction(context) {
       /* already gone: just show the current list */
     }
     await cmds().replaceCard(context, alertsCard(await announce.list()));
+    return;
+  }
+  if (v.action === "agent_confirm" && choices) {
+    await context.send("Pick a group on the card first, then press Yes.");
     return;
   }
   if (v.action === "agent_confirm") {
@@ -617,7 +669,8 @@ async function handleAction(context) {
     await context.send("Sorry, I couldn't do that. Please ask again.");
     return;
   }
-  await cmds().replaceCard(context, { type: "AdaptiveCard", version: "1.5", body: [{ type: "TextBlock", text: `✅ ${await tool.confirm(checked.args)} Yes, doing it.`, wrap: true }] });
+  const where = (await withGroup({})).group;
+  await cmds().replaceCard(context, { type: "AdaptiveCard", version: "1.5", body: [{ type: "TextBlock", text: `✅ ${await tool.confirm(checked.args)} Yes, doing it.${where ? ` (📍 ${where})` : ""}`, wrap: true }] });
   await execute(context, tool, checked.args);
 }
 

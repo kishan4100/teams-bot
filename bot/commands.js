@@ -8,6 +8,7 @@
 
 const actions = require("./teamsActions");
 const groups = require("./groups");
+const choice = require("./groupChoice"); // several groups: which one is a request about?
 const scope = require("../poll/scope");
 // Person B's poll logic (merged 2026-11-22; was ./mocks/poll).
 const polls = require("../poll/poll");
@@ -30,7 +31,7 @@ const HELP = [
   "- `show schedule`: when polls post, remind and close",
   "- `set schedule <weekly|friday> <post|remind|close> <day> <HH:mm>`: e.g. `set schedule friday close fri 12:30`",
   "- `use this chat`: send this once **in each group, @mentioning me** (e.g. `@Snack Overflow use this chat`). I can serve several groups; each has its own polls, menu, schedule and alerts",
-  "- Several groups: in a 1:1 chat end a request with `in <group name>` (e.g. `start weekly poll in Team A`), or say `use group <name>` first; if I'm not sure I'll ask. `groups` lists them; `name this group <name>` / `remove this group` are sent inside the group",
+  "- Several groups: in a 1:1 chat end a request with `in <group name>` (e.g. `start weekly poll in Team A`), for that request only. If you don't name one, I'll ask before posting or changing anything, and show all groups when you're just looking. `groups` lists them; `name this group <name>` / `remove this group` are sent inside the group",
   "- `feedback summary`: the main themes from the last 7 days of meal feedback",
   "- Secret Santa (in plain English): *start a secret santa called Office Santa 2026, budget 500* posts a Join card in the group; later *draw the secret santa* draws it and privately messages everyone their person (needs 3+ people)",
   "- Repeating reminders (plain English): *remind everyone at 6:30 pm Mon to Fri to switch off the AC and lights*, or for one day only: *tomorrow at 5 pm tell everyone about the party*; later *show scheduled reminders*, *stop the first scheduled reminder*",
@@ -271,16 +272,15 @@ async function useThisChatCmd(context) {
   await context.send(
     (created ? `✅ Got it. This chat is attached as **${group.name}**. ` : `✅ This chat is already attached as **${group.name}**. `) +
       "Polls, results and the menu for it are posted **here**, and it has its own schedule, menu and alerts." +
-      (created && n > 1 ? ` I now serve ${n} groups: in a 1:1 chat, end a request with \`in ${group.name}\` (or say \`use group ${group.name}\`). Rename it with \`name this group <new name>\`.` : " HR can run the other commands from a 1:1 chat with me.")
+      (created && n > 1 ? ` I now serve ${n} groups: in a 1:1 chat, end a request with \`in ${group.name}\`. Rename it with \`name this group <new name>\`.` : " HR can run the other commands from a 1:1 chat with me.")
   );
 }
 
-// `groups`: every attached group (and which one this person is working on in 1:1).
+// `groups`: every attached group.
 async function groupsCmd(context) {
   const all = await groups.list();
   if (!all.length) return context.send("No group is attached yet. Open a group chat, mention me and send `use this chat`.");
-  const act = await groups.activeFor(context.activity.from.id);
-  await context.send(["**Attached groups:**", ...all.map((g) => `- **${g.name}**${act && act.id === g.id ? " 📍 (you are working on this one)" : ""}`), "", "In a 1:1 chat: `use group <name>`, or end a request with `in <group name>`."].join("\n"));
+  await context.send(["**Attached groups:**", ...all.map((g) => `- **${g.name}**`), "", "In a 1:1 chat, end a request with `in <group name>`. If you don't, I'll ask."].join("\n"));
 }
 
 function inGroupOnly(context) {
@@ -477,9 +477,25 @@ async function feedbackSummaryCmd(context) {
 }
 
 // ---------- Plain-English messages (Kompass Chat workflow) ----------
+// Date, current time and weekday from the bot's own clock, so "in 30 minutes" / "tomorrow" / "this Friday" resolve correctly.
+function officeNow() {
+  const { date, time } = nowInOffice();
+  return `${date} ${time.slice(0, 5)} (${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][dayOfWeek(date)]}, Asia/Kolkata)`;
+}
+
 // Sends the user's own votes and this/next week's menu as context. Never sends other people's names or votes.
-async function chatContext(context) {
-  const { date, time } = nowInOffice(); // server clock, office time zone (Asia/Kolkata)
+// choices (several possible groups): everything labelled by group, for those groups only.
+async function chatContext(context, choices) {
+  if (choices) {
+    const menus = {}, votes = [];
+    for (const g of choices) {
+      const c = await scope.run(g, () => chatContext(context));
+      if (c.menu) menus[g.name] = JSON.parse(c.menu);
+      if (c.my_votes) votes.push(...c.my_votes.split("\n").map((l) => `[${g.name}] ${l}`));
+    }
+    return { today: officeNow(), menu: Object.keys(menus).length ? JSON.stringify(menus) : "", my_votes: votes.join("\n") };
+  }
+  const { date } = nowInOffice(); // server clock, office time zone (Asia/Kolkata)
   const monday = addDays(date, -((dayOfWeek(date) + 6) % 7));
   const menus = (await Promise.all([monday, addDays(monday, 7)].map((d) => polls.getMenu(d))))
     .filter(Boolean)
@@ -503,15 +519,14 @@ async function chatContext(context) {
   });
 
   return {
-    // Date, current time and weekday from the bot's own clock, so "in 30 minutes" / "tomorrow" / "this Friday" resolve correctly.
-    today: `${date} ${time.slice(0, 5)} (${["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][dayOfWeek(date)]}, Asia/Kolkata)`,
+    today: officeNow(),
     menu: menus.length ? JSON.stringify(menus) : "",
     my_votes: votes.join("\n"),
   };
 }
 
 // Fallback for anything that isn't an exact command. Returns nothing; always replies.
-async function aiChat(context, text) {
+async function aiChat(context, text, choices) {
   // Greetings, thanks, "what can you do?": answered in code first (instant, works without the AI).
   const hr = await isHr(context);
   const { examplesFor } = require("./agent");
@@ -527,10 +542,10 @@ async function aiChat(context, text) {
     return;
   }
   // General agent first (opt-in via KOMPASS_AGENT_FLOW_ID); it returns false to fall through to the Chat flow below.
-  if (kompass.agentEnabled() && (await require("./agent").handleMessage(context, text))) return;
+  if (kompass.agentEnabled() && (await require("./agent").handleMessage(context, text, choices))) return;
   let out;
   try {
-    out = await kompass.chat({ message: text.slice(0, 1000), is_hr: String(await isHr(context)), ...(await chatContext(context)) });
+    out = await kompass.chat({ message: text.slice(0, 1000), is_hr: String(await isHr(context)), ...(await chatContext(context, choices)) });
   } catch (err) {
     context.log.warn(`AI chat failed: ${err.message}`);
     await context.send(sorry);
@@ -539,7 +554,7 @@ async function aiChat(context, text) {
   if (out && out.type === "command" && typeof out.command === "string") {
     await context.send(`On it: \`${out.command}\``);
     // Goes through the normal command path, so the HR check still applies; no AI call again from here.
-    if (!(await handleCommand(context, out.command))) await context.send(sorry);
+    if (!(await handleCommand(context, out.command, choices))) await context.send(sorry);
   } else if (out && out.type === "answer" && out.text) {
     await context.send(out.text);
   } else {
@@ -594,9 +609,15 @@ async function replaceCard(context, cardJson) {
   await context.send(msg);
 }
 
+// "📍 Team A" for a card in a 1:1 chat when several groups are attached, else null.
+async function groupLine(context) {
+  const g = scope.current();
+  return g && choice.isPersonal(context) && (await groups.list()).length > 1 ? `📍 ${g.name}` : null;
+}
+
 const postedDrafts = new Set(); // guards against a double-click on "Post" creating two polls
 
-async function handleCustomPollAction(context) {
+async function handleCustomPollAction(context, choices) {
   if (!(await isHr(context))) {
     await context.send("Sorry, only HR can do that.");
     return;
@@ -607,10 +628,14 @@ async function handleCustomPollAction(context) {
       await replaceCard(context, { type: "AdaptiveCard", version: "1.5", body: [{ type: "TextBlock", text: "❌ Poll cancelled. Nothing was posted." }] });
     } else if (v.action === "cpoll_preview") {
       const { draft, error } = parseDraft(v);
-      await replaceCard(context, error ? buildNewPollForm(draft, error) : buildPollPreview(draft));
+      await replaceCard(context, error ? buildNewPollForm(draft, error) : buildPollPreview(draft, await choice.cardItems(context, choices, { label: "Post to" })));
     } else if (v.action === "cpoll_edit") {
       await replaceCard(context, buildNewPollForm(v.draft || {}));
     } else if (v.action === "cpoll_post") {
+      if (choices) {
+        await context.send("Pick a group on the card first, then press Post.");
+        return;
+      }
       const d = v.draft || {};
       if (d.draftId && postedDrafts.has(d.draftId)) {
         await context.send("This poll was already posted.");
@@ -628,7 +653,7 @@ async function handleCustomPollAction(context) {
       if (d.draftId) postedDrafts.add(d.draftId);
       actions.setTarget(context);
       await actions.postPollCard(poll);
-      await replaceCard(context, buildPostedCard(poll));
+      await replaceCard(context, buildPostedCard(poll, await groupLine(context)));
     } else if (v.action === "cpoll_remind") {
       const poll = await polls.getPoll(v.pollId);
       if (!poll) {
@@ -638,7 +663,7 @@ async function handleCustomPollAction(context) {
       await remindPoll(context, poll);
     } else if (v.action === "cpoll_close") {
       const closed = await closeOne(context, v.pollId);
-      if (closed && v.from === "posted") await replaceCard(context, buildPostedCard(closed));
+      if (closed && v.from === "posted") await replaceCard(context, buildPostedCard(closed, await groupLine(context)));
       else if (closed) await context.send("Closed. The results are posted in the group.");
     }
   } catch (err) {
@@ -647,32 +672,45 @@ async function handleCustomPollAction(context) {
   }
 }
 
+const { openPoll, santaAny } = choice.relevant;
+const word = (m) => m[1] && m[1].toLowerCase();
+// group: how a command behaves when several groups are possible: "none" | "all" | "one" (default), see groupChoice.js.
+// test(m): is the command relevant in the current group? none: what to say if it isn't in any.
 const COMMANDS = [
-  { re: /^help$/i, hrOnly: false, run: (ctx) => ctx.send(HELP) },
-  { re: /^feedback summary$/i, hrOnly: true, run: feedbackSummaryCmd },
-  { re: /^feedback (.+)$/i, hrOnly: false, run: feedbackCmd },
-  { re: /^use this chat$/i, hrOnly: true, run: useThisChatCmd },
-  { re: /^(?:groups|list groups|show groups|my groups|which group)$/i, hrOnly: true, run: groupsCmd },
-  { re: /^name this group (.+)$/i, hrOnly: true, run: nameGroupCmd },
-  { re: /^(?:remove|detach) this group$/i, hrOnly: true, run: removeGroupCmd },
-  { re: /^show schedule$/i, hrOnly: true, run: showScheduleCmd },
+  { re: /^help$/i, group: "none", hrOnly: false, run: (ctx) => ctx.send(HELP) },
+  { re: /^feedback summary$/i, group: "none", hrOnly: true, run: feedbackSummaryCmd },
+  { re: /^feedback (.+)$/i, group: "none", hrOnly: false, run: feedbackCmd },
+  { re: /^use this chat$/i, group: "none", hrOnly: true, run: useThisChatCmd },
+  { re: /^(?:groups|list groups|show groups|my groups|which group)$/i, group: "none", hrOnly: true, run: groupsCmd },
+  { re: /^name this group (.+)$/i, group: "none", hrOnly: true, run: nameGroupCmd },
+  { re: /^(?:remove|detach) this group$/i, group: "none", hrOnly: true, run: removeGroupCmd },
+  { re: /^show schedule$/i, group: "all", hrOnly: true, run: showScheduleCmd },
   { re: /^set schedule (\S+) (\S+) (\S+) (\S+)$/i, hrOnly: true, run: setScheduleCmd },
   {
     re: /^set schedule\b.*$/i,
+    group: "none",
     hrOnly: true,
     run: (ctx) => ctx.send("Format: `set schedule <weekly|friday> <post|remind|close> <day> <HH:mm>`, e.g. `set schedule friday close fri 12:30`"),
   },
-  { re: /^my santa$/i, hrOnly: false, run: (ctx) => require("./santa").mySanta(ctx) },
-  { re: /^santa status$/i, hrOnly: false, run: (ctx) => require("./santa").santaStatus(ctx) },
-  { re: /^new poll$/i, hrOnly: true, run: newPollCmd },
+  { re: /^my santa$/i, group: "all", test: () => santaAny, hrOnly: false, run: (ctx) => require("./santa").mySanta(ctx) },
+  { re: /^santa status$/i, group: "all", test: () => santaAny, hrOnly: false, run: (ctx) => require("./santa").santaStatus(ctx) },
+  { re: /^new poll$/i, group: "none", hrOnly: true, run: newPollCmd },
   { re: /^start weekly poll$/i, hrOnly: true, run: startWeekly },
   { re: /^start friday poll$/i, hrOnly: true, run: startFriday },
-  { re: /^remind(?:\s+(\w+))?$/i, hrOnly: true, run: (ctx, m) => remindCmd(ctx, m[1] && m[1].toLowerCase()) },
-  { re: /^close poll(?:\s+(\w+))?$/i, hrOnly: true, run: (ctx, m) => closePollCmd(ctx, m[1] && m[1].toLowerCase()) },
-  { re: /^reopen poll(?:\s+(\w+))?$/i, hrOnly: true, run: (ctx, m) => reopenPollCmd(ctx, m[1] && m[1].toLowerCase()) },
+  { re: /^remind(?:\s+(\w+))?$/i, hrOnly: true, test: (m) => () => openPoll(word(m)), none: "There's no open poll like that in any group.", run: (ctx, m) => remindCmd(ctx, word(m)) },
+  { re: /^close poll(?:\s+(\w+))?$/i, hrOnly: true, test: (m) => () => openPoll(word(m)), none: "There's no open poll like that in any group.", run: (ctx, m) => closePollCmd(ctx, word(m)) },
+  { re: /^reopen poll(?:\s+(\w+))?$/i, hrOnly: true, run: (ctx, m) => reopenPollCmd(ctx, word(m)) },
 ];
 
-async function handleCommand(context, rawText) {
+// Runs a matched command in the right group(s).
+function runCommand(context, cmd, m, text, choices) {
+  if (!choices || cmd.group === "none") return cmd.run(context, m);
+  const test = cmd.test && cmd.test(m);
+  if (cmd.group === "all") return choice.runAll(context, choices, (ctx) => cmd.run(ctx, m), test);
+  return choice.runOne(context, choices, { test, none: cmd.none, text }, () => cmd.run(context, m));
+}
+
+async function handleCommand(context, rawText, choices = null) {
   // Drop any leftover "<at>Bot</at>" mention text (stripMentionsText only removes mentions listed in entities).
   const text = htmlToText((rawText || "").replace(/<at>[^<]*<\/at>/gi, " ")).trim();
   // "set menu" keeps its line breaks, so it's matched before whitespace is collapsed.
@@ -683,7 +721,8 @@ async function handleCommand(context, rawText) {
       return true;
     }
     try {
-      await setMenuCmd(context, menuMatch[1]);
+      if (choices) await choice.runOne(context, choices, { text }, () => setMenuCmd(context, menuMatch[1]));
+      else await setMenuCmd(context, menuMatch[1]);
     } catch (err) {
       context.log.error(`set menu failed: ${err.stack || err.message}`);
       await context.send(`Sorry, that didn't work: ${err.message}`);
@@ -700,7 +739,7 @@ async function handleCommand(context, rawText) {
       return true;
     }
     try {
-      await cmd.run(context, m);
+      await runCommand(context, cmd, m, clean, choices);
     } catch (err) {
       context.log.error(`Command "${clean}" failed: ${err.stack || err.message}`);
       await context.send(`Sorry, that didn't work: ${err.message}`);
