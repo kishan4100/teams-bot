@@ -36,3 +36,5 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
 
 # node is PID 1 and handles SIGTERM itself (index.js closes the store), so no init wrapper is needed.
 CMD ["node", "index.js"]
+
+#trigger test
