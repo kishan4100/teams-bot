@@ -40,7 +40,7 @@ async function handleVote(context) {
   actions.updatePollCardSoon(pollId, () => polls.getPoll(pollId)); // batched: see teamsActions
 }
 
-// Create storage for conversation history
+// Storage the Teams SDK needs (our own data lives in poll/store.js)
 const storage = new LocalStorage();
 
 const createTokenFactory = () => {
@@ -73,15 +73,6 @@ const app = new App({
   skipAuth: !process.env.CLIENT_ID,
 });
 
-const getConversationState = (conversationId) => {
-  let state = storage.get(conversationId);
-  if (!state) {
-    state = { count: 0 };
-    storage.set(conversationId, state);
-  }
-  return state;
-};
-
 // Runs one message for the group the router chose (see groupRouter.js). Everything inside uses that group's data.
 async function dispatch(context, text, asText) {
   const activity = context.activity;
@@ -109,54 +100,6 @@ async function dispatch(context, text, asText) {
 
   // Meal poll commands (start weekly poll, start friday poll, close poll, help).
   if (await handleCommand(context, text)) return;
-
-  if (text === "/reset") {
-    storage.delete(activity.conversation.id);
-    await context.send("Ok I've deleted the current conversation state.");
-    return;
-  }
-
-  if (text === "/count") {
-    const state = getConversationState(activity.conversation.id);
-    await context.send(`The count is ${state.count}`);
-    return;
-  }
-
-  if (text === "/diag") {
-    await context.send(JSON.stringify(activity));
-    return;
-  }
-
-  if (text === "/state") {
-    const state = getConversationState(activity.conversation.id);
-    await context.send(JSON.stringify(state));
-    return;
-  }
-
-  if (text === "/runtime") {
-    const runtime = {
-      nodeversion: process.version,
-      sdkversion: "2.0.0", // Microsoft Teams SDK
-    };
-    await context.send(JSON.stringify(runtime));
-    return;
-  }
-
-  // Phase 1 test command: render a sample poll card from the mock poll module.
-  // "/pollcard" = weekly sample, "/pollcard friday" = Friday sample.
-  if (text === "/pollcard" || text === "/pollcard friday") {
-    const friday = text.endsWith("friday");
-    const poll = friday
-      ? await polls.createPoll("friday_diet", { date: "2026-11-27", closesAt: "2026-11-27T11:00:00" })
-      : await polls.createPoll("weekly_attendance", {
-          weekStart: "2026-11-23",
-          weekEnd: "2026-11-27",
-          closesAt: "2026-11-23T10:00:00",
-        });
-    actions.setTarget(context);
-    await actions.postPollCard(poll);
-    return;
-  }
 
   // Anything else: plain-English question or HR request via Kompass AI (falls back to "type help").
   await aiChat(context, text);

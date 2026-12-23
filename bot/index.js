@@ -9,6 +9,12 @@ const { startScheduler } = require("../poll/scheduler");
 
 // Start the application
 (async () => {
+  // In production, refuse to start with settings that would leave the bot open (see startupCheck.js).
+  const problems = require("./startupCheck").problems(process.env);
+  if (problems.length) {
+    for (const p of problems) console.error(`[config] can't start: ${p}`);
+    process.exit(1);
+  }
   // Storage first: MongoDB (when MONGODB_URI is set) or JSON files. A bot that can't reach its database must not start serving.
   const store = require("../poll/store");
   try {

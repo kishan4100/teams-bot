@@ -5,7 +5,7 @@ const bot = path.join(__dirname, "..");
 const poll = path.join(__dirname, "..", "..", "poll");
 const suites = [
   ...["test", "test-menu", "test-scheduler", "test-custom", "test-announce", "test-santa", "test-store"].map((n) => [`poll/${n}`, poll, `${n}.js`]),
-  ...["testDates", "testPollCard", "testCustomPoll", "testKompass", "testAgent", "testSanta", "testDelivery", "testLoad", "testSmallTalk", "testGroups"].map((n) => [`bot/${n}`, bot, `scripts/${n}.js`]),
+  ...["testDates", "testPollCard", "testCustomPoll", "testKompass", "testAgent", "testSanta", "testDelivery", "testLoad", "testSmallTalk", "testGroups", "testStartup"].map((n) => [`bot/${n}`, bot, `scripts/${n}.js`]),
 ];
 let failed = 0;
 function runPass(title, extraEnv) {
