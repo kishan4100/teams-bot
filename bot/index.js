@@ -25,6 +25,7 @@ const { startScheduler } = require("../poll/scheduler");
   }
   for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => store.close().finally(() => process.exit(0)));
   require("./adminReset").register(app); // POST /api/admin/reset, only when ADMIN_RESET_KEY is set
+  require("./health").register(app); // GET /api/health
   await app.start();
   console.log(`\nBot started, app listening to`, process.env.PORT || process.env.port || 3978);
 

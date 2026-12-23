@@ -177,3 +177,7 @@ Replaces the sticky group from section 16. In a 1:1 chat nothing is remembered b
 `POST /api/admin/reset` with header `x-admin-key: <ADMIN_RESET_KEY>` deletes all stored data of all groups and clears what the bot holds in memory (`bot/adminReset.js`, `store.clearAll()`). No undo. It exists only when `ADMIN_RESET_KEY` has at least 32 hex characters (else 404); a wrong key gets 401. Messages already posted in Teams stay, and their old buttons stop working. After a reset, send `use this chat` in each group again.
 
 **Storing something new?** Add its name to `GROUP_DATA` or `GLOBAL_DATA` in `poll/store.js`, or the reset will miss it (`bot/scripts/testReset.js` fails until you do).
+
+## 20. Health check, 2026-12-23
+
+`GET /api/health` returns `200 {"status":"ok"}` while the bot is running (`bot/health.js`). No login. The bot starts listening only after the database is connected.
