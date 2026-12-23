@@ -113,35 +113,83 @@ const mk = (convId, type, from, text, value) => ({ activity: { text, value, from
   res = await r(mk("dm-hr", "personal", "hr1", "add a poll for outing today in 2")); assert.strictEqual(res.group.id, A.id); assert.strictEqual(res.text, "add a poll for outing today");
   assert.notStrictEqual((await r(mk("dm-hr", "personal", "hr1", "remind for lunch"))).text, "remind"); // "lunch" isn't a group: text kept whole
   await groups.rename(A.id, "Team A");
-  await groups.setActive("hr1", B.id); // back to how the next steps expect it
-  // the choice sticks, with a heads-up note
-  res = await r(mk("dm-hr", "personal", "hr1", "remind"));
-  assert.strictEqual(res.group.id, B.id); assert.ok(res.note && res.note.includes("Team B"));
-  // switching
-  res = await r(mk("dm-hr", "personal", "hr1", "use group team a"));
-  assert.ok(res.reply.includes("Team A")); assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "close poll"))).group.id, A.id);
-  // a different HR person with nothing chosen yet gets asked; help / greetings don't need a group
-  groups._reset(); // forget everything in memory; saved groups reload from the store
-  await require("../../poll/store").doc("active-groups", { global: true }).set({}); // nobody has picked a group yet
-  res = await r(mk("dm-hr", "personal", "hr1", "close poll"));
-  assert.ok(res.replyIsCard); const card = res.reply.attachments[0].content;
-  assert.deepStrictEqual(card.actions.map((a) => a.title).sort(), ["Team A", "Team B"]); assert.strictEqual(card.actions[0].data.text, "close poll");
-  for (const talk of ["list all groups", "show me my groups", "which groups are you in?", "can you list the groups", "switch to Team B please", "rename Group 2 to Squad Q"]) {
-    res = await r(mk("dm-hr", "personal", "hr1", talk));
-    assert.ok(!res.reply && !res.group, `"${talk}" should go to the agent without a "which group?" card`);
+  // naming a group counts for that request only: the next one has no group again
+  await r(mk("dm-hr", "personal", "hr1", "start weekly poll in Team B"));
+  const ids = (x) => x.choices.map((g) => g.id).sort();
+  for (const t of ["remind", "close poll", "list all groups", "help", "thanks", "rename Group 1 to Team B"]) {
+    res = await r(mk("dm-hr", "personal", "hr1", t));
+    assert.ok(!res.group && !res.reply, t); assert.deepStrictEqual(ids(res), [A.id, B.id].sort(), t); assert.strictEqual(res.text, t);
   }
-  assert.ok((await r(mk("dm-hr", "personal", "hr1", "make a poll for the groups outing"))).replyIsCard); // not group talk: still asks
-  assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "help"))).reply, undefined);
-  assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "thanks"))).reply, undefined);
+  // the old way of switching explains the new one, and changes nothing
+  res = await r(mk("dm-hr", "personal", "hr1", "use group team a")); assert.ok(/No need to switch/.test(res.reply));
+  assert.ok((await r(mk("dm-hr", "personal", "hr1", "close poll"))).choices);
+  // the dropdown on a confirm / preview card wins over the group the card was sent for; other cards ignore it
+  assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "", { action: "agent_confirm", _g: A.id, groupId: B.id }))).group.id, B.id);
+  assert.strictEqual((await r(mk("dm-hr", "personal", "hr1", "", { action: "cpoll_close", _g: A.id, groupId: B.id }))).group.id, A.id);
   // pressing a button on that card runs the original message in that group
   res = await r(mk("dm-hr", "personal", "hr1", "", { action: "grp_pick", groupId: B.id, text: "close poll" }));
   assert.strictEqual(res.group.id, B.id); assert.strictEqual(res.text, "close poll"); assert.ok(res.asText);
   // employees: the one group they belong to is used (u1 is only in Team A), no question asked
   res = await r(mk("dm-u1", "personal", "u1", "did I vote?"));
   assert.strictEqual(res.group.id, A.id); assert.ok(!res.reply);
-  // an employee in both groups is asked
-  res = await r(mk("dm-u2", "personal", "u2", "did I vote?"));
-  assert.ok(res.replyIsCard);
+  // an employee in both groups gets both; one in neither gets none, and can't pick a group they're not in
+  assert.deepStrictEqual(ids(await r(mk("dm-u2", "personal", "u2", "did I vote?"))), [A.id, B.id].sort());
+  assert.deepStrictEqual(ids(await r(mk("dm-u9", "personal", "u9", "did I vote?"))), []);
+  assert.ok((await r(mk("dm-u1", "personal", "u1", "", { action: "grp_pick", groupId: B.id, text: "did I vote?" }))).reply);
+
+  // --- commands end to end: route, then run as app.js does ---
+  const cmds = require("../commands");
+  const say = async (from, text, value) => {
+    const c = mk("dm-" + from, "personal", from, text, value); c.sent = []; c.send = async (m) => { c.sent.push(m); }; c.log.info = () => {};
+    const x = await router.route(c);
+    if (x.reply) { c.sent.push(x.reply); return c.sent; }
+    await scope.run(x.group, async () => {
+      if (value && !x.asText && /^cpoll_/.test(value.action)) return cmds.handleCustomPollAction(c, x.choices);
+      if (value && !x.asText && /^agent_/.test(value.action)) return require("../agent").handleAction(c, x.choices);
+      assert.ok(await cmds.handleCommand(c, x.text, x.choices), text);
+    });
+    return c.sent;
+  };
+  const cardOf = (m) => m.attachments[0].content;
+  const openIn = (g) => scope.run(g, async () => (await polls.getOpenPolls()).map((p) => p.pollId));
+  for (const g of [A, B]) await scope.run(g, async () => { for (const p of await polls.getOpenPolls()) await polls.closePoll(p.pollId); });
+  // nothing open anywhere: one plain answer
+  assert.deepStrictEqual(await say("hr1", "close poll"), ["There's no open poll like that in any group."]);
+  // open in one group only: no question, but it says which group
+  const mkPoll = (g, q) => scope.run(g, () => polls.createCustomPoll({ question: q, options: ["Yes", "No"], createdBy: { userId: "hr1" } }));
+  await mkPoll(B, "Only in B?"); sent.length = 0;
+  let out = await say("hr1", "close poll");
+  assert.strictEqual(out[0], "📍 **Team B**"); assert.deepStrictEqual(await openIn(B), []); assert.ok(sent.length && sent.every((x) => x.cid === "convB"));
+  // open in both: asks, touches nothing; the button closes it there only
+  await mkPoll(A, "In A?"); await mkPoll(B, "In B?");
+  out = await say("hr1", "close poll"); const card = cardOf(out[0]);
+  assert.deepStrictEqual(card.actions.map((a) => a.title).sort(), ["Team A", "Team B"]); assert.strictEqual((await openIn(A)).length + (await openIn(B)).length, 2);
+  await say("hr1", "", card.actions.find((a) => a.title === "Team A").data);
+  assert.strictEqual((await openIn(A)).length, 0); assert.strictEqual((await openIn(B)).length, 1);
+  // just looking: every group, labelled
+  out = await say("hr1", "show schedule"); assert.strictEqual(out.length, 1); assert.ok(out[0].includes("Team A") && out[0].includes("Team B"));
+  out = await say("u2", "santa status"); assert.ok(out[0].includes("Team B") && !out[0].includes("Team A") && out[0].includes("B santa")); // only B has one
+  out = await say("u9", "santa status"); assert.ok(/couldn't find a group/.test(out[0]) && !/B santa/.test(out[0])); // not in any group: sees nothing
+  // a pasted menu keeps its line breaks and is carried by the card, even a long one
+  const menuText = "set menu\nMonday\n" + "Dal rice\n".repeat(150);
+  out = await say("hr1", menuText); const mc = cardOf(out[0]);
+  assert.strictEqual(mc.actions.length, 1); assert.ok(mc.actions[0].data.text.includes("Dal rice\nDal rice")); assert.ok(mc.body.some((b) => b.id === "groupId"));
+  assert.ok(/too long/.test((await say("hr1", "set menu\n" + "x".repeat(16000)))[0]));
+  // new poll: the preview has the dropdown; posting without a choice does nothing, with one it goes there
+  out = await say("hr1", "", { action: "cpoll_preview", q: "Outing?", opts: "Yes\nNo" });
+  const prev = cardOf(out[0]), dd = prev.body.find((b) => b.id === "groupId"); assert.strictEqual(dd.choices.length, 2); assert.ok(dd.isRequired && !dd.value);
+  const post = prev.actions.find((a) => a.data.action === "cpoll_post").data; sent.length = 0;
+  out = await say("hr1", "", post); assert.ok(/Pick a group/.test(out[0])); assert.strictEqual(sent.length, 0);
+  await say("hr1", "", { ...post, groupId: A.id }); assert.deepStrictEqual(sent.map((x) => x.cid), ["convA"]); assert.strictEqual((await openIn(A)).length, 1);
+  // agent confirm card: same rule
+  sent.length = 0;
+  const yes = { action: "agent_confirm", tool: "set_reminder_delivery", args: { delivery: "dm" } };
+  assert.strictEqual(await scope.run(B, () => settings.getDelivery()), "group");
+  out = await say("hr1", "", yes); assert.ok(/Pick a group/.test(out[0])); assert.strictEqual(await scope.run(B, () => settings.getDelivery()), "group");
+  await say("hr1", "", { ...yes, groupId: B.id }); assert.strictEqual(await scope.run(B, () => settings.getDelivery()), "dm");
+  // what the AI is told: every possible group's data, labelled, and nothing for someone in no group
+  const ctxAll = await cmds.internals.chatContext(mk("dm-hr", "personal", "hr1", ""), await groups.list()); assert.ok(/\[Team A\]/.test(ctxAll.my_votes) && /\[Team B\]/.test(ctxAll.my_votes));
+  assert.strictEqual((await cmds.internals.chatContext(mk("dm-u9", "personal", "u9", ""), [])).my_votes, "");
 
   // --- detach and re-attach keeps the data ---
   await groups.remove(B.id);

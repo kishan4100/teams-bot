@@ -107,4 +107,4 @@ async function handleAction(context) {
   }
 }
 
-module.exports = { _dm: dm, rememberPersonal: actions.rememberPersonal, startSanta, drawSanta, remindSanta, mySanta, santaStatus, handleAction };
+module.exports = { _reset: () => cardRefs.clear(), _dm: dm, rememberPersonal: actions.rememberPersonal, startSanta, drawSanta, remindSanta, mySanta, santaStatus, handleAction };

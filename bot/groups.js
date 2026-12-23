@@ -13,10 +13,8 @@ const store = require("../poll/store");
 
 const dataDir = () => process.env.BOT_DATA_DIR || path.join(__dirname, "data");
 const col = () => store.col("groups", { global: true });
-const activeDoc = () => store.doc("active-groups", { global: true });
 
 let cache = null; // array of all groups (including removed ones), in creation order
-let active = null; // userId -> groupId
 
 async function load() {
   if (cache) return cache;
@@ -108,16 +106,4 @@ async function remove(id) {
   return { ...g };
 }
 
-// Which group each person is currently working on in their 1:1 chat (userId -> groupId). Survives restarts.
-async function loadActive() { return (active ||= (await activeDoc().get()) || {}); }
-async function activeFor(userId) {
-  const a = await loadActive();
-  return get(a[userId]);
-}
-async function setActive(userId, groupId) {
-  const a = await loadActive();
-  a[userId] = groupId;
-  try { await activeDoc().set(a); } catch (e) { console.warn(`[groups] couldn't save the active group: ${e.message}`); }
-}
-
-module.exports = { list, get, byConversation, byName, add, rename, remove, activeFor, setActive, nameFromActivity, _reset: () => { cache = null; active = null; } };
+module.exports = { list, get, byConversation, byName, add, rename, remove, nameFromActivity, _reset: () => { cache = null; } };

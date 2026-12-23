@@ -16,6 +16,11 @@ const scope = require('./scope');
 
 const SINGLE = '_'; // key used for doc() records
 
+// Everything the bot stores, for clearAll(). A new col() / doc() name must be added here (bot/scripts/testReset.js checks).
+const GROUP_DATA = ['polls', 'menus', 'schedule', 'settings', 'announcements', 'santa'];
+const GLOBAL_DATA = ['groups', 'tenant', 'dm-conversations', 'feedback', 'agent-actions',
+  'active-groups', 'target']; // no longer written, but older installs still have them
+
 // One queue per key: updates to the same record run one after another.
 const locks = new Map();
 function withLock(key, fn) {
@@ -48,6 +53,29 @@ function asMap(v) {
 const fileBackend = {
   name: 'files',
   async init() {},
+  // Only our own files are deleted, by name; a group's folder goes only when that leaves it empty.
+  async clearAll() {
+    const deleted = {};
+    const drop = (dir, names) => {
+      for (const name of names) {
+        const file = path.join(dir, `${name}.json`);
+        if (!fs.existsSync(file)) continue;
+        fs.unlinkSync(file);
+        deleted[name] = (deleted[name] || 0) + 1;
+      }
+    };
+    const pollRoot = scope.run(null, () => scope.dir());
+    const groupsRoot = path.join(pollRoot, 'groups');
+    drop(botRoot(), GLOBAL_DATA);
+    drop(pollRoot, GROUP_DATA);
+    for (const id of fs.existsSync(groupsRoot) ? fs.readdirSync(groupsRoot) : []) {
+      const dir = path.join(groupsRoot, id);
+      if (!fs.statSync(dir).isDirectory()) continue;
+      drop(dir, GROUP_DATA);
+      if (!fs.readdirSync(dir).length) fs.rmdirSync(dir);
+    }
+    return deleted;
+  },
   col(name, { global = false } = {}) {
     const f = () => fileFor(name, global);
     return {
@@ -101,6 +129,16 @@ const mongoBackend = {
     })().catch((e) => { this.connecting = null; throw e; }));
   },
   async close() { const c = this.client; this.client = this.db = this.connecting = null; this.indexed.clear(); if (c) await c.close(); },
+  // Empties our collections (all groups). Collections and indexes stay, so it needs no more than readWrite.
+  async clearAll() {
+    if (!this.db) await this.init();
+    const deleted = {};
+    for (const name of [...GROUP_DATA, ...GLOBAL_DATA]) {
+      const { deletedCount } = await this.db.collection(name).deleteMany({});
+      if (deletedCount) deleted[name] = deletedCount;
+    }
+    return deleted;
+  },
   async coll(name) {
     if (!this.db) await this.init();
     const c = this.db.collection(name);
@@ -156,8 +194,10 @@ async function init() { await pick().init(); return pick().name; }
 const col = (name, opts) => pick().col(name, opts);
 const doc = (name, opts) => pick().doc(name, opts);
 const kind = () => pick().name;
+// Deletes all stored data of all groups. Returns { name: how many } (records in MongoDB, files in file mode). No undo.
+const clearAll = () => pick().clearAll();
 async function close() { if (backend && backend.close) await backend.close(); backend = null; }
 // For tests: the raw MongoDB database (null in file mode).
 const rawDb = async () => { if (pick() !== mongoBackend) return null; await mongoBackend.init(); return mongoBackend.db; };
 
-module.exports = { init, col, doc, kind, close, rawDb, SINGLE };
+module.exports = { init, col, doc, kind, clearAll, close, rawDb, SINGLE, GROUP_DATA, GLOBAL_DATA };

@@ -370,7 +370,16 @@ function hasPollCardInTarget(pollId) {
   return !!(ref && t && ref.conversationId === t.conversationId);
 }
 
+// All data was cleared (adminReset.js): forget what's in memory too. The API client stays, so the bot can keep replying.
+function _reset() {
+  target = hrChat = lastTenantId = stateLoaded = dmChats = null;
+  pollCards.clear();
+  for (const t of refreshTimers.values()) clearTimeout(t);
+  refreshTimers.clear();
+}
+
 module.exports = {
+  _reset,
   postPollCard,
   postCard,
   postAnnouncement,

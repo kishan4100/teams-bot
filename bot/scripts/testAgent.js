@@ -199,7 +199,7 @@ const text = (m) => (typeof m === "string" ? m : JSON.stringify(m));
 
   // ---- several groups: the group tools are in the catalog (HR only) and work without a group being chosen ----
   const groupsMod = require("../groups"), scope = require("../../poll/scope");
-  for (const n of ["list_groups", "switch_group", "rename_group", "detach_group"]) { assert.ok(hrNames.includes(n), n); assert.ok(!userNames.includes(n), n + " is HR only"); }
+  for (const n of ["list_groups", "rename_group", "detach_group"]) { assert.ok(hrNames.includes(n), n); assert.ok(!userNames.includes(n), n + " is HR only"); }
   assert.ok(agent.TOOLS.find((t) => t.name === "detach_group").confirm); // detaching asks first
   assert.ok(agent.examplesFor(true).some((e) => /groups/.test(e)));
   let c2 = mk("user1"); fake = { type: "tool", name: "list_groups", args: {} };
@@ -210,14 +210,19 @@ const text = (m) => (typeof m === "string" ? m : JSON.stringify(m));
   await agent.handleMessage(c2, "list all groups");
   assert.ok(c2.sent.some((m) => /Attached groups/.test(text(m)) && text(m).includes("Team X")));
   assert.deepStrictEqual(JSON.parse(seen.context).groups, ["Team X", g2.name]); // the model is told which groups exist
-  c2 = mk("hr1"); fake = { type: "tool", name: "switch_group", args: { name: "team x" } };
-  await agent.handleMessage(c2, "switch to team x"); assert.ok(c2.sent.some((m) => /Now working on/.test(text(m))));
-  assert.strictEqual((await groupsMod.activeFor("hr1")).id, g1.id);
+  assert.ok(!hrNames.includes("switch_group")); // no selected group any more
   c2 = mk("hr1"); fake = { type: "tool", name: "rename_group", args: { new_name: "Team Z", group: "Team X" } };
   await agent.handleMessage(c2, "rename team x to team z"); assert.strictEqual((await groupsMod.get(g1.id)).name, "Team Z");
-  // a tool that needs a group, with several groups attached and none chosen: asks instead of guessing
+  // several groups and none named: the confirm card has a dropdown with nothing chosen; the model can pass a group the user named
+  const input = (m) => m.attachments[0].content.body.find((b) => b.type === "Input.ChoiceSet");
   c2 = mk("hr1"); fake = { type: "tool", name: "start_weekly_poll", args: {} };
-  await agent.handleMessage(c2, "start the weekly poll"); assert.ok(c2.sent.length === 1 && /Which group is this for/.test(text(c2.sent[0])), text(c2.sent));
+  await agent.handleMessage(c2, "start the weekly poll");
+  assert.strictEqual(c2.sent.length, 1); assert.strictEqual(input(c2.sent[0]).choices.length, 2); assert.ok(!("value" in input(c2.sent[0])) && input(c2.sent[0]).isRequired);
+  assert.ok(JSON.parse(seen.tools).find((t) => t.name === "start_weekly_poll").args.group); assert.ok(!JSON.parse(seen.tools).find((t) => t.name === "send_feedback").args.group);
+  c2 = mk("hr1"); fake = { type: "tool", name: "start_weekly_poll", args: { group: "team z" } };
+  await agent.handleMessage(c2, "in team z start the weekly poll"); assert.strictEqual(input(c2.sent[0]).value, g1.id);
+  c2 = mk("hr1"); fake = { type: "tool", name: "start_weekly_poll", args: { group: "Nowhere" } };
+  await agent.handleMessage(c2, "in nowhere start the weekly poll"); assert.ok(/don't know a group/.test(text(c2.sent[0])));
   // ...but runs when a group is chosen (the router puts the chat in that group's scope)
   c2 = mk("hr1"); fake = { type: "tool", name: "start_weekly_poll", args: {} };
   await scope.run(g1, () => agent.handleMessage(c2, "start the weekly poll")); assert.ok(c2.sent.some((m) => /confirm|Yes/i.test(text(m))), text(c2.sent));

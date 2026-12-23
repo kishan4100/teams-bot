@@ -161,3 +161,23 @@ All data goes through `poll/store.js`. With `MONGODB_URI` unset it still uses JS
 - Local MongoDB: `docker compose up -d` (see `docker-compose.yml`). Import existing JSON data once: `MONGODB_URI=… node bot/scripts/migrateJsonToMongo.js` (dry run) then `--yes`.
 - Tests: `npm test` runs every suite on JSON files; with `MONGODB_URI_TEST=mongodb://localhost:27017` it runs them all again on MongoDB (a throwaway database per suite). `poll/test-store.js` covers the storage contract, 40 concurrent voters, and three server processes updating one record.
 - Still single-instance: the scheduler has no lock, so two running copies would both post. Run one instance.
+
+## 18. No selected group any more, 2026-12-23
+
+Replaces the sticky group from section 16. In a 1:1 chat nothing is remembered between requests: `use group X`, the 📍 note and the agent's `switch_group` tool are gone (`use group X` now just explains this). Data stays separate per group; nothing to migrate. The old `active-groups` record is no longer read.
+
+- `bot/groupRouter.js` returns one `group` (named with `… in <group name>`, a card button, the only group, or an employee's only group) or `choices`, the groups the person may mean. Employees only ever get groups they're a member of (`[]` = none).
+- `bot/groupChoice.js`: what happens with `choices`. Each command (`COMMANDS`) and agent tool (`TOOLS`) has `group: "none" | "all" | "one"` (default `one`) and an optional `test` (is it relevant in this group?). `all` = shown for every group, labelled. `one` = narrowed with `test`, then a dropdown on the confirm / preview card, or the "Which group is this for?" card for commands without one.
+- The dropdown's `groupId` overrides the card's `_g` for `agent_confirm` and `cpoll_post` only. Confirming without a group does nothing.
+- The agent gets an optional `group` arg on its tools (only when several groups are possible), so "in Group 2 start the weekly poll" works; menu, votes and open polls in its context are labelled by group. No Kompass prompt change was needed.
+- **Adding a command or tool:** set `group: "all"` if it only shows something, `"none"` if it isn't about a group.
+
+## 19. Admin reset API, 2026-12-23
+
+`POST /api/admin/reset` with header `x-admin-key: <ADMIN_RESET_KEY>` deletes all stored data of all groups and clears what the bot holds in memory (`bot/adminReset.js`, `store.clearAll()`). No undo. It exists only when `ADMIN_RESET_KEY` has at least 32 hex characters (else 404); a wrong key gets 401. Messages already posted in Teams stay, and their old buttons stop working. After a reset, send `use this chat` in each group again.
+
+**Storing something new?** Add its name to `GROUP_DATA` or `GLOBAL_DATA` in `poll/store.js`, or the reset will miss it (`bot/scripts/testReset.js` fails until you do).
+
+## 20. Health check, 2026-12-23
+
+`GET /api/health` returns `200 {"status":"ok"}` while the bot is running (`bot/health.js`). No login. The bot starts listening only after the database is connected.

@@ -180,4 +180,4 @@ function startScheduler(bot) {
   return () => clearInterval(id);
 }
 
-module.exports = { startScheduler, tick };
+module.exports = { startScheduler, tick, _reset: () => lastReminded.clear() };
