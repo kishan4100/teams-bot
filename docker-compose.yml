@@ -1,0 +1,14 @@
+# Local MongoDB for development:  docker compose up -d
+# Then set in bot/.env:  MONGODB_URI=mongodb://localhost:27017   MONGODB_DB=snackoverflow
+# Data lives in the named volume "snackoverflow-mongo" and survives restarts; remove it with: docker compose down -v
+services:
+  mongo:
+    image: mongo:7
+    container_name: snackoverflow-mongo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27017:27017" # only reachable from this machine
+    volumes:
+      - snackoverflow-mongo:/data/db
+volumes:
+  snackoverflow-mongo:
