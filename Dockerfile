@@ -3,7 +3,7 @@
 #
 # Run (one instance only: the scheduler has no lock, two copies would double-post):
 #   docker run -d --name snack-overflow -p 3978:3978 --env-file bot/.env \
-#     -e CLIENT_ID=... -e CLIENT_PASSWORD=... -e TENANT_ID=... -e BOT_TYPE=... \
+#     -e CLIENT_ID=... -e CLIENT_SECRET=... -e TENANT_ID=... \
 #     -e MONGODB_URI=mongodb://host:27017 -v snack-data:/data snack-overflow-bot:1.0.0
 
 # ---- deps: production node_modules only ----
@@ -36,5 +36,3 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
 
 # node is PID 1 and handles SIGTERM itself (index.js closes the store), so no init wrapper is needed.
 CMD ["node", "index.js"]
-
-#trigger test
