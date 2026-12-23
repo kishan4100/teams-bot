@@ -171,3 +171,9 @@ Replaces the sticky group from section 16. In a 1:1 chat nothing is remembered b
 - The dropdown's `groupId` overrides the card's `_g` for `agent_confirm` and `cpoll_post` only. Confirming without a group does nothing.
 - The agent gets an optional `group` arg on its tools (only when several groups are possible), so "in Group 2 start the weekly poll" works; menu, votes and open polls in its context are labelled by group. No Kompass prompt change was needed.
 - **Adding a command or tool:** set `group: "all"` if it only shows something, `"none"` if it isn't about a group.
+
+## 19. Admin reset API, 2026-12-23
+
+`POST /api/admin/reset` with header `x-admin-key: <ADMIN_RESET_KEY>` deletes all stored data of all groups and clears what the bot holds in memory (`bot/adminReset.js`, `store.clearAll()`). No undo. It exists only when `ADMIN_RESET_KEY` has at least 32 hex characters (else 404); a wrong key gets 401. Messages already posted in Teams stay, and their old buttons stop working. After a reset, send `use this chat` in each group again.
+
+**Storing something new?** Add its name to `GROUP_DATA` or `GLOBAL_DATA` in `poll/store.js`, or the reset will miss it (`bot/scripts/testReset.js` fails until you do).

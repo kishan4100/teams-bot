@@ -674,4 +674,4 @@ async function handleAction(context, choices = null) {
   await execute(context, tool, checked.args);
 }
 
-module.exports = { examplesFor, EXAMPLES, recentActions, TOOLS, buildCatalog, validateArgs, parseReply, handleMessage, handleAction };
+module.exports = { _reset: () => memory.clear(), examplesFor, EXAMPLES, recentActions, TOOLS, buildCatalog, validateArgs, parseReply, handleMessage, handleAction };
