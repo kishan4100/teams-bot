@@ -188,6 +188,8 @@ Teams doesn't send a group chat's name with its messages, so new groups were cal
 
 **Needs** the application permission `Chat.ReadBasic.WhereInstalled` (Microsoft Graph) on the bot's Entra app, with admin consent (granted 2026-12-23). That alone is not enough: tried on the real chats the same day, Graph answered 403 "no apps with Azure AD App ID … were found installed in the chat", although the bot is in both. Most likely the installed app isn't linked to the Entra app because `appPackage/manifest.json` has no `webApplicationInfo.id` (= the bot's client id); that needs a new package version and admin approval, and is not confirmed yet. Until it works, or if the chat has no name in Teams, "Group N" stays and `name this group <name>` works as before.
 
+Built 2026-12-28, not uploaded yet: `bot/appPackage/build/snack-overflow-1.0.4-main-company.zip` = 1.0.3 plus `"webApplicationInfo": { "id": "<client id>", "resource": "https://RscBasedStoreApp" }`. For our own company only, so it isn't in `appPackage/manifest.json`. Changing `webApplicationInfo` makes existing users accept the update (Microsoft's "apps update experience" page), and a forum post reports a bot that got no messages after an update until it was removed and added again. Try it at a quiet time.
+
 ## 22. People from other companies, 2026-12-28
 
 People from other companies can be in the group chat as external users, and use the bot once their own admin has uploaded our app package in their Teams. Not yet tried with a real second company.
