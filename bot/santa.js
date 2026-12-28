@@ -27,11 +27,13 @@ async function drawSanta(context) {
     return;
   }
   const done = await santa.draw(event.id); // throws a readable error if fewer than 3 people
+  // Each person's own company, for the private message (participants from other companies).
+  const companies = Object.fromEntries((await actions.getMembers().catch(() => [])).map((m) => [m.userId, m.tenantId]));
   const failed = [];
   for (const [giverId, p] of Object.entries(done.participants)) {
     const to = await santa.getAssignmentFor(done.id, giverId);
     try {
-      await dm(context, giverId, p.tenantId, `🎅 **${done.title}**: you're Secret Santa for **${to.name}**.${done.budget ? ` Budget: ${done.budget}.` : ""} Keep it secret! (Lost this message? Ask me \`my santa\`.)`);
+      await dm(context, giverId, companies[giverId] || p.tenantId, `🎅 **${done.title}**: you're Secret Santa for **${to.name}**.${done.budget ? ` Budget: ${done.budget}.` : ""} Keep it secret! (Lost this message? Ask me \`my santa\`.)`);
     } catch (err) {
       context.log.warn(`Secret Santa DM to ${giverId} failed: ${err.message}`);
       failed.push(p.name);
@@ -48,7 +50,7 @@ async function refreshCard(context, event, activityOverride) {
   const ref = cardRefs.get(event.id) || (activityOverride && { conversationId: context.activity.conversation.id, activityId: activityOverride });
   if (!ref) return;
   try {
-    await context.api.conversations.updateActivity(ref.conversationId, ref.activityId, actions.cardMessage(buildSantaCard(event)));
+    await actions.apiFor(ref.conversationId, context.api).conversations.updateActivity(ref.conversationId, ref.activityId, actions.cardMessage(buildSantaCard(event)));
   } catch (err) {
     context.log.warn(`Could not refresh Secret Santa card: ${err.message}`);
   }

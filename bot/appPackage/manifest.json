@@ -1,13 +1,13 @@
 {
     "$schema": "https://developer.microsoft.com/en-us/json-schemas/teams/v1.30/MicrosoftTeams.schema.json",
     "manifestVersion": "1.30",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "id": "${{TEAMS_APP_ID}}",
     "developer": {
-        "name": "Snack Overflow hackathon team",
-        "websiteUrl": "https://www.example.com",
-        "privacyUrl": "https://www.example.com/privacy",
-        "termsOfUseUrl": "https://www.example.com/termofuse"
+        "name": "Humaine Labs",
+        "websiteUrl": "https://humainelabs.com",
+        "privacyUrl": "https://humainelabs.com/privacy",
+        "termsOfUseUrl": "https://humainelabs.com/terms"
     },
     "icons": {
         "color": "color.png",

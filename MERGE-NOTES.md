@@ -187,3 +187,14 @@ Replaces the sticky group from section 16. In a 1:1 chat nothing is remembered b
 Teams doesn't send a group chat's name with its messages, so new groups were called "Group 1", "Group 2". `groups.refreshNames()` now reads the name from Microsoft Graph (`GET /chats/{id}`, `topic`): when a chat is attached, at startup, hourly, and when HR sends `groups`. Existing "Group N" names are replaced too. A name HR sets in the bot is never overwritten. Two chats with the same name become "X" and "X 2".
 
 **Needs** the application permission `Chat.ReadBasic.WhereInstalled` (Microsoft Graph) on the bot's Entra app, with admin consent (granted 2026-12-23). That alone is not enough: tried on the real chats the same day, Graph answered 403 "no apps with Azure AD App ID … were found installed in the chat", although the bot is in both. Most likely the installed app isn't linked to the Entra app because `appPackage/manifest.json` has no `webApplicationInfo.id` (= the bot's client id); that needs a new package version and admin approval, and is not confirmed yet. Until it works, or if the chat has no name in Teams, "Group N" stays and `name this group <name>` works as before.
+
+## 22. People from other companies, 2026-12-28
+
+People from other companies can be in the group chat as external users, and use the bot once their own admin has uploaded our app package in their Teams. Not yet tried with a real second company.
+
+- **Sign-in stays as it is** (`TENANT_ID` = our company). Tried on the real chats: a token from our own tenant works, one from `botframework.com` gets 401, so don't switch the bot to a "MultiTenant" sign-in. Microsoft's [agent tenancy page](https://learn.microsoft.com/en-us/microsoftteams/platform/agents-in-teams/agent-tenancy): the "Single Tenant" bot type doesn't control where the app can be installed; the Entra app's `signInAudience` does (`AzureADMultipleOrgs`, set in `m365agents.local.yml`).
+- Every chat has its own Teams server address and company. `teamsActions.js` remembers them per chat (`chat-servers`) and `apiFor(conversationId)` picks the right client, also after a restart. Send through `apiFor`, not through "the latest message's client".
+- A private message to someone new needs that person's own tenant id; `getMembers()` returns it.
+- Someone from another company is only served, in a 1:1 chat, for groups they're a member of, even when only one group is attached. `… in <group>` is refused for groups an employee isn't in.
+- HR by `HR_EMAIL` only counts for accounts of our own company, because another company's admin decides which emails their accounts have.
+- Test: `bot/scripts/testCompanies.js`.

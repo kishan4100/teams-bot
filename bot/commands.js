@@ -66,7 +66,9 @@ async function isHr(context) {
   if (hrLookupCache.has(from.id)) return hrLookupCache.get(from.id);
   try {
     const member = await context.api.conversations.getMemberById(context.activity.conversation.id, from.id);
-    const ok = [member && member.email, member && member.userPrincipalName]
+    // Only our own company's emails count: another company's admin decides which emails their accounts have.
+    const ours = actions.isOurs((member && member.tenantId) || (context.activity.conversation || {}).tenantId);
+    const ok = ours && [member && member.email, member && member.userPrincipalName]
       .filter(Boolean)
       .some((e) => emails.includes(String(e).toLowerCase()));
     hrLookupCache.set(from.id, ok);

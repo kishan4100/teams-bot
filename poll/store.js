@@ -18,7 +18,7 @@ const SINGLE = '_'; // key used for doc() records
 
 // Everything the bot stores, for clearAll(). A new col() / doc() name must be added here (bot/scripts/testReset.js checks).
 const GROUP_DATA = ['polls', 'menus', 'schedule', 'settings', 'announcements', 'santa'];
-const GLOBAL_DATA = ['groups', 'tenant', 'dm-conversations', 'feedback', 'agent-actions',
+const GLOBAL_DATA = ['groups', 'tenant', 'dm-conversations', 'chat-servers', 'feedback', 'agent-actions',
   'active-groups', 'target']; // no longer written, but older installs still have them
 
 // One queue per key: updates to the same record run one after another.
