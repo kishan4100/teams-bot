@@ -9,10 +9,10 @@
 //     meal-poll group chat / channel. Saved to bot/data/target.json, so it survives restarts.
 //     HR can then run every command from a 1:1 chat with the bot.
 //   - "HR chat" (menu preview, paste box): the chat where HR typed the command (in memory).
-// API client used for sending: the one from the most recent incoming message (ctx.api, any chat). It already
-// points at the right service URL, which is what makes sending work in Agents Playground (app.send() needs
-// bot credentials, and Playground has none). If no message has arrived since startup (e.g. the scheduler
-// fires first after a restart), it falls back to app.api (needs real bot credentials, i.e. real Teams).
+// API client used for sending: every chat has its own Teams server address (it differs per company and region), so the bot
+// remembers it per chat (apiFor). For a chat it hasn't heard from: the client of the latest message from our own company, which is
+// also what makes sending work in Agents Playground (app.send() needs bot credentials, and Playground has none). If no message
+// has arrived since startup, app.api (needs real bot credentials, i.e. real Teams).
 
 const { buildPollCard } = require("./cards/pollCard");
 const { buildSummaryCard } = require("./cards/summaryCard");
@@ -23,6 +23,7 @@ const fs = require("fs");
 const path = require("path");
 const scope = require("../poll/scope"); // which attached group the current work belongs to (see groups.js)
 const groups = require("./groups");
+const { Client: ApiClient } = require("@microsoft/teams.api");
 const store = require("../poll/store"); // JSON files, or MongoDB when MONGODB_URI is set
 
 const DATA = process.env.BOT_DATA_DIR || path.join(__dirname, "data"); // BOT_DATA_DIR: tests use a temp folder
@@ -30,7 +31,9 @@ const TARGET_FILE = path.join(DATA, "target.json"); // the old single target; gr
 
 let target = loadTarget(); // { conversationId, conversationType, setAt }: where team posts go
 let hrChat = null; // { conversationId, api }: where the last HR command was typed
-let lastApi = null; // ctx.api from the most recent incoming activity
+let lastApi = null; // ctx.api from the most recent incoming activity of our own company
+const chatApis = new Map(); // conversationId -> ctx.api of its latest activity
+let servers = null; // conversationId -> { url, tenantId }: the same, kept across restarts
 let appRef = null; // the App, for the app.api fallback
 let lastTenantId = null; // needed to open 1:1 chats; remembered across restarts (loaded by loadState)
 const pollCards = new Map(); // pollId -> { conversationId, activityId }  (in memory; lost on restart)
@@ -38,11 +41,16 @@ const pollCards = new Map(); // pollId -> { conversationId, activityId }  (in me
 // Small bits of state kept across restarts: the tenant id and the known 1:1 chats. Read once, then kept in memory and saved on change.
 const tenantDoc = () => store.doc("tenant", { global: true });
 const dmDoc = () => store.doc("dm-conversations", { global: true }); // { userId: conversationId }
+const serversDoc = () => store.doc("chat-servers", { global: true });
+
+// Our own company. Without TENANT_ID (Playground, tests) everyone counts as ours.
+const isOurs = (tenantId) => !process.env.TENANT_ID || !tenantId || tenantId === process.env.TENANT_ID;
 let stateLoaded = null;
 function loadState() {
   return (stateLoaded ||= (async () => {
     if (!lastTenantId) lastTenantId = ((await tenantDoc().get()) || {}).tenantId || null;
     dmChats = (await dmDoc().get()) || {};
+    servers = (await serversDoc().get()) || {};
   })().catch((e) => { stateLoaded = null; throw e; }));
 }
 const saveQuietly = (p) => p.catch((e) => console.warn(`[state] couldn't save: ${e.message}`));
@@ -83,13 +91,18 @@ function init(app) {
 // Called by app.js for every incoming activity: keep the freshest API client.
 let firstActivityCallbacks = [];
 async function noteActivity(ctx) {
-  if (ctx && ctx.api) lastApi = ctx.api;
-  const tid = ctx && ctx.activity && ctx.activity.conversation && ctx.activity.conversation.tenantId;
-  const newTenant = tid && tid !== lastTenantId;
+  const conv = (ctx && ctx.activity && ctx.activity.conversation) || {};
+  const tid = conv.tenantId;
+  if (ctx && ctx.api) {
+    if (conv.id) chatApis.set(conv.id, ctx.api);
+    if (isOurs(tid)) lastApi = ctx.api; // another company's server can't reach our chats
+  }
+  const newTenant = tid && isOurs(tid) && tid !== lastTenantId;
   if (newTenant) lastTenantId = tid; // set at once, saved below
   await loadState().catch((e) => console.warn(`[state] couldn't load: ${e.message}`));
   if (newTenant) await saveQuietly(tenantDoc().set({ tenantId: tid }));
   await rememberPersonal(ctx && ctx.activity);
+  await rememberServer(ctx && ctx.activity);
   if (firstActivityCallbacks.length) {
     const cbs = firstActivityCallbacks;
     firstActivityCallbacks = [];
@@ -109,7 +122,8 @@ async function useThisChat(ctx) {
   const conv = ctx.activity.conversation;
   // Kept in memory for callers that run outside any group (older single-chat paths, tests).
   target = { conversationId: conv.id, conversationType: conv.conversationType || null, setAt: new Date().toISOString() };
-  lastApi = ctx.api;
+  chatApis.set(conv.id, ctx.api);
+  if (isOurs(conv.tenantId)) lastApi = ctx.api;
   const res = await groups.add(ctx.activity);
   await groups.refreshNames(res.group.id); // its real name in Teams, if we may read it
   return { ...res, group: (await groups.get(res.group.id)) || res.group };
@@ -123,7 +137,6 @@ function getTargetInfo() {
 // Called by commands.js for each HR command: remember where HR is typing (for the preview).
 function setTarget(ctx) {
   hrChat = { conversationId: ctx.activity.conversation.id, api: ctx.api };
-  lastApi = ctx.api;
 }
 
 // Called by app.js when a vote click arrives, so updatePollCard can find the card
@@ -131,7 +144,7 @@ function setTarget(ctx) {
 function rememberPollCard(pollId, conversationId, activityId, api) {
   if (!pollId || !conversationId || !activityId) return;
   pollCards.set(scope.key(pollId), { conversationId, activityId });
-  if (api) lastApi = api;
+  if (api) chatApis.set(conversationId, api);
 }
 
 // ---------- Private (1:1) messages ----------
@@ -150,20 +163,22 @@ async function rememberPersonal(activity) {
  * opts.api / opts.tenantId override the defaults (tests, or when a context is at hand). Throws if Teams refuses.
  */
 async function sendDm(userId, text, opts = {}) {
-  const api = opts.api || getApi();
   await loadState();
   const chats = dmChats;
   if (chats[userId]) {
     try {
-      await api.conversations.createActivity(chats[userId], { type: "message", text });
+      await apiFor(chats[userId], opts.api).conversations.createActivity(chats[userId], { type: "message", text });
       return;
     } catch {
       delete chats[userId]; // stale: create a new one below
       await saveDm();
     }
   }
-  const tenantId = opts.tenantId || lastTenantId;
+  const tenantId = opts.tenantId || process.env.TENANT_ID || lastTenantId;
   if (!tenantId) throw new Error("tenant id unknown yet (someone must message the bot once after startup)");
+  // Someone from another company: use a server that company's chats are on, if we've seen one.
+  const peer = !isOurs(tenantId) && Object.keys(servers).find((id) => servers[id].tenantId === tenantId);
+  const api = peer ? apiFor(peer, opts.api) : opts.api || getApi();
   const res = await api.conversations.create({ members: [{ id: userId }], tenantId });
   chats[userId] = res.id;
   await saveDm();
@@ -175,13 +190,34 @@ async function sendDms(people, text, opts = {}) {
   const failed = [];
   for (const m of people) {
     try {
-      await sendDm(m.userId, text, opts);
+      await sendDm(m.userId, text, { ...(m.tenantId ? { tenantId: m.tenantId } : {}), ...opts }); // each person's own company
     } catch (err) {
       console.warn(`[dm] to ${m.userId} failed: ${err.message}`);
       failed.push(m.name);
     }
   }
   return failed;
+}
+
+async function rememberServer(activity) {
+  const conv = (activity && activity.conversation) || {};
+  if (!conv.id || !activity.serviceUrl || !servers) return;
+  const url = String(activity.serviceUrl).replace(/\/$/, ""), known = servers[conv.id];
+  if (known && known.url === url && known.tenantId === (conv.tenantId || null)) return;
+  servers[conv.id] = { url, tenantId: conv.tenantId || null };
+  await saveQuietly(serversDoc().set(servers));
+}
+
+/** The client that reaches this chat. Its own latest one, else built from its saved server address, else `fallback`. */
+function apiFor(conversationId, fallback) {
+  if (chatApis.has(conversationId)) return chatApis.get(conversationId);
+  const saved = servers && servers[conversationId];
+  if (saved && appRef && process.env.CLIENT_ID) {
+    const api = new ApiClient(saved.url, appRef.api.http);
+    chatApis.set(conversationId, api);
+    return api;
+  }
+  return fallback || getApi();
 }
 
 function getApi() {
@@ -198,7 +234,7 @@ function requireTarget() {
   if (!t) {
     throw new Error("No group chat set yet. Open the group chat and send `use this chat` there.");
   }
-  return { conversationId: t.conversationId, api: getApi() };
+  return { conversationId: t.conversationId, api: apiFor(t.conversationId) };
 }
 
 /** Post the poll card to the target chat. TODO: @mention (Phase 2, later). */
@@ -267,7 +303,7 @@ function updatePollCardSoon(pollId, fetchPoll, delayMs = 1500) {
 async function updatePollCard(poll) {
   const ref = pollCards.get(scope.key(poll.pollId));
   if (!ref) throw new Error(`No posted card known for poll ${poll.pollId}`);
-  const api = getApi();
+  const api = apiFor(ref.conversationId);
   await api.conversations.updateActivity(ref.conversationId, ref.activityId, cardMessage(buildPollCard(poll)));
 }
 
@@ -302,14 +338,14 @@ async function postMenuCard(menu) {
 
 /**
  * Members of the target chat as [{ userId, name }]. userId = Teams user id (same as activity.from.id,
- * which is what votes are recorded under). Bots are left out. Throws if Teams refuses.
+ * which is what votes are recorded under), plus tenantId (their company) when Teams gives it. Bots are left out. Throws if Teams refuses.
  */
 async function getMembers() {
   const { conversationId, api } = requireTarget();
   const members = await api.conversations.getMembers(conversationId);
   return (members || [])
     .filter((m) => m && m.id && !String(m.id).startsWith("28:")) // "28:" = bot ids in Teams
-    .map((m) => ({ userId: m.id, name: m.name || "Unknown" }));
+    .map((m) => ({ userId: m.id, name: m.name || "Unknown", ...(m.tenantId ? { tenantId: m.tenantId } : {}) }));
 }
 
 // Max @mentions per reminder message. Not a documented Teams number we verified; chunking just keeps
@@ -374,7 +410,7 @@ function hasPollCardInTarget(pollId) {
 
 // All data was cleared (adminReset.js): forget what's in memory too. The API client stays, so the bot can keep replying.
 function _reset() {
-  target = hrChat = lastTenantId = stateLoaded = dmChats = null;
+  target = hrChat = lastTenantId = stateLoaded = dmChats = servers = null;
   pollCards.clear();
   for (const t of refreshTimers.values()) clearTimeout(t);
   refreshTimers.clear();
@@ -382,6 +418,8 @@ function _reset() {
 
 module.exports = {
   _reset,
+  apiFor,
+  isOurs,
   postPollCard,
   postCard,
   postAnnouncement,

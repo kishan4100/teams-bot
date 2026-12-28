@@ -22,7 +22,7 @@ const HAS_DROPDOWN = ["agent_confirm", "cpoll_post"]; // cards whose dropdown (g
 const memberCache = new Map(); // groupId -> { at, ids }
 async function isMember(group, userId) {
   const hit = memberCache.get(group.id);
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.ids.has(userId);
+  if (hit && Date.now() - hit.at < (hit.ids.has(userId) ? 10 : 1) * 60 * 1000) return hit.ids.has(userId); // someone just added is seen within a minute
   try {
     const members = await scope.run(group, () => actions.getMembers());
     memberCache.set(group.id, { at: Date.now(), ids: new Set(members.map((m) => m.userId)) });
@@ -70,6 +70,15 @@ async function route(context) {
   const all = await groups.list();
   const t0 = clean(text);
 
+  // Someone from another company (their admin installed the app too): only for groups they're in, even when there's just one.
+  const hr = await isHr(context);
+  let mine = null;
+  if (!hr && !actions.isOurs(conv.tenantId)) {
+    mine = [];
+    for (const g of all) if (await isMember(g, userId)) mine.push(g);
+    if (!mine.length) return { group: null, text, reply: "I can only help people who are in a group chat I'm set up for. Ask your contact to add you to it, then try again." };
+  }
+
   // There used to be a selected group. Anyone still trying to switch learns the new way.
   const use = t0.match(/^(use group|switch to group|select group|switch to)\s+["“']?(.+?)["”']?$/i);
   if (use) {
@@ -84,6 +93,7 @@ async function route(context) {
   for (const m of joints) {
     const name = text.slice(m.index + m[0].length).replace(/^["“']|["”']?\s*[.!?]*$/g, "").trim();
     const g = name && ((await groups.byName(name)) || (await groups.byName(`group ${name}`))); // "in 2" → "Group 2"
+    if (g && !hr && !(await isMember(g, userId))) return { group: null, text, reply: "You're not in that group." };
     if (g) return { group: g, text: text.slice(0, m.index).trim() };
   }
 
@@ -91,9 +101,11 @@ async function route(context) {
   if (all.length === 1) return { group: all[0], text };
 
   // Several groups attached and none named.
-  if (await isHr(context)) return { group: null, text, choices: all };
-  const mine = [];
-  for (const g of all) if (await isMember(g, userId)) mine.push(g);
+  if (hr) return { group: null, text, choices: all };
+  if (!mine) {
+    mine = [];
+    for (const g of all) if (await isMember(g, userId)) mine.push(g);
+  }
   return mine.length === 1 ? { group: mine[0], text } : { group: null, text, choices: mine };
 }
 
