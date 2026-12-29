@@ -571,6 +571,10 @@ async function newPollCmd(context) {
   await context.send(actions.cardMessage(buildNewPollForm()));
 }
 
+// Always worked out from the date and the time. Don't read a draft's closesAt back from a card: a full date-time in a card's data came
+// back from Teams in another format, and the poll couldn't be posted.
+const draftClosesAt = (d) => (d.closeDate ? `${d.closeDate}T${(d.closeTime || "18:00").slice(0, 5)}:00` : null);
+
 // Card inputs → draft. Returns { draft } or { error, draft } (draft is kept so the form can be re-shown filled in).
 function parseDraft(v) {
   const draft = {
@@ -588,9 +592,8 @@ function parseDraft(v) {
   if (new Set(draft.options.map((o) => o.toLowerCase())).size !== draft.options.length) return { draft, error: "Two options are the same." };
   if (draft.closeTime && !draft.closeDate) return { draft, error: "Pick a close date too (or clear the time)." };
   if (draft.closeDate) {
-    const time = draft.closeTime || "18:00"; // date without a time → 18:00 (shown in the preview)
-    draft.closeTime = time;
-    draft.closesAt = `${draft.closeDate}T${time.slice(0, 5)}:00`;
+    draft.closeTime = draft.closeTime || "18:00"; // date without a time → 18:00 (shown in the preview)
+    draft.closesAt = draftClosesAt(draft);
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00$/.test(draft.closesAt)) return { draft, error: "That close date/time doesn't look right." };
     if (draft.closesAt <= nowString()) return { draft, error: "The close time is in the past." };
   }
@@ -651,7 +654,7 @@ async function handleCustomPollAction(context, choices) {
       }
       const from = context.activity.from || {};
       const poll = await polls.createCustomPoll({
-        question: d.question, options: d.options, multi: d.multi, anonymous: d.anonymous, closesAt: d.closesAt || null,
+        question: d.question, options: d.options, multi: d.multi, anonymous: d.anonymous, closesAt: draftClosesAt(d),
         createdBy: { userId: from.id, name: from.name || null },
       });
       if (d.draftId) postedDrafts.add(d.draftId);

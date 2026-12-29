@@ -181,6 +181,15 @@ const mk = (convId, type, from, text, value) => ({ activity: { text, value, from
   const post = prev.actions.find((a) => a.data.action === "cpoll_post").data; sent.length = 0;
   out = await say("hr1", "", post); assert.ok(/Pick a group/.test(out[0])); assert.strictEqual(sent.length, 0);
   await say("hr1", "", { ...post, groupId: A.id }); assert.deepStrictEqual(sent.map((x) => x.cid), ["convA"]); assert.strictEqual((await openIn(A)).length, 1);
+  // the closing time survives Teams changing the full date-time in the card's data
+  for (const changed of ["12/29/2099 16:00:00", "2099-12-29T16:00:00Z", "2099-12-29T16:00:00.000Z", undefined]) {
+    out = await say("hr1", "", { action: "cpoll_preview", q: `Party ${changed}?`, opts: "Yes\nNo", closeDate: "2099-12-29", closeTime: "16:00" });
+    const p = cardOf(out[0]).actions.find((a) => a.data.action === "cpoll_post").data;
+    await say("hr1", "", { ...p, draft: { ...p.draft, closesAt: changed }, groupId: A.id });
+    const P = require("../../poll/poll"), made = (await scope.run(A, () => P.getOpenPolls())).find((x) => x.question === `Party ${changed}?`);
+    assert.ok(made, `not posted when closesAt comes back as ${changed}`); assert.strictEqual(made.closesAt, "2099-12-29T16:00:00");
+    await scope.run(A, () => P.closePoll(made.pollId));
+  }
   // agent confirm card: same rule
   sent.length = 0;
   const yes = { action: "agent_confirm", tool: "set_reminder_delivery", args: { delivery: "dm" } };
